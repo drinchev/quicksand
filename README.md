@@ -281,6 +281,10 @@ desktop app with CLI integration enabled), it:
    default, `write_items` too with `--write` — with a 90-day expiry.
 3. Stores the service-account token (shown once) back in that vault.
 
+The 1Password side is Swift (`app/Sources/QuicksandCore/OnePasswordProvider.swift`):
+`qs op-auth`, the refresh before each launch, `qs uninstall` and the
+credential broker all run the same code, which drives your `op` CLI.
+
 The service account is the sandbox's identity: it carries no biometric and no
 desktop-app dependency, so it works inside the isolated user account where the
 1Password app and host keychain are unreachable. The token is scoped to one
@@ -483,8 +487,9 @@ session has. In a long session, run it yourself when `gcloud` starts failing;
 environment variable, so shells already running keep the old value — new
 shells get the new one.
 
-The app runs the same providers (`libexec/qs-auth-*`, the copy it ships) with
-the same `refresh` a launch runs, as you:
+The app runs the same providers with the same `refresh` a launch runs, as
+you: 1Password's in Swift inside the app, GitHub and Google Cloud from the
+`libexec/qs-auth-*` scripts it ships:
 
 - **The sandbox can ask for exactly one thing.** The request is the single
   word `refresh`; nothing the sandbox sends reaches a command line, and which
@@ -520,8 +525,8 @@ If you install either later, restart the app. Other environment from your
 shell (a custom `CLOUDSDK_CONFIG`, an `op` session variable) is not carried
 over. Requests show in the app's Activity window and the event log; provider
 messages also go to the unified log (Console.app, subsystem `com.quicksand`).
-The providers are the ones inside the app, so after editing
-`libexec/qs-auth-*` in a checkout, re-run `app/scripts/install.sh`.
+The providers are the ones inside the app, so after editing them in a
+checkout, re-run `app/scripts/install.sh`.
 
 Because sessions now overlap in ways that matter — a local `qs claude` beside
 an SSH login, or the several short logins an SSH client makes — sessions

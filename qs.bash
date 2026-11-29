@@ -39,11 +39,12 @@ readonly QS_QUICKSAND_MD="$QS_REPO_DIR/config/quicksand.md"
 # _quicksand/ by the build; profile.d/30-claude-config.sh adds each top-level
 # key to the sandbox's ~/.claude/settings.json only while that key is absent.
 readonly QS_CLAUDE_SETTINGS_TEMPLATE="$QS_REPO_DIR/config/claude-settings.json"
-# Auth providers: standalone host-side scripts, one per credential
-# integration (libexec/qs-auth-*), each owning its provision/refresh/
-# cleanup lifecycle behind a small QS_* env contract (see run_auth_provider).
-# They run straight from the repo like qs itself — nothing is staged into
-# the sandbox, so provider edits don't trigger rebuilds.
+# Auth providers, one per credential integration, each owning its
+# provision/refresh/cleanup lifecycle: host-side scripts (libexec/qs-auth-*,
+# behind a small QS_* env contract — see run_auth_provider) and, as they
+# move over, Swift ones run through the qs command (run_swift_providers).
+# Nothing is staged into the sandbox, so provider edits don't trigger
+# rebuilds.
 readonly QS_LIBEXEC_DIR="$QS_REPO_DIR/libexec"
 # Docker (see `qs docker`): the sandbox-side client. Quicksand.app serves it
 # for sandboxes with Docker on (app/Sources/QuicksandCore/DockerBroker.swift,
@@ -541,16 +542,32 @@ run_auth_provider() {
         "$script" "$@"
 }
 
+# Run the credential providers that are in Swift (1Password so far) through
+# the qs command: `qs _credentials VERB …` with the same context the bash
+# providers get. The qs command sets QS_SWIFT_BIN to itself before handing a
+# command to this script; run directly, there is no Swift side to call.
+run_swift_providers() {
+    local verb="$1"; shift
+    if [[ -z "${QS_SWIFT_BIN:-}" || ! -x "$QS_SWIFT_BIN" ]]; then
+        warn "1Password is handled by the qs command, and qs.bash was run directly — $verb skipped for it. Run: qs ..."
+        return 1
+    fi
+    "$QS_SWIFT_BIN" _credentials "$verb" "$@" \
+        --sandbox "$SANDBOX_NAME" --private-dir "$QS_PRIVATE_DIR" --install-dir "$INSTALL_DIR"
+}
+
 # Run VERB across every installed auth provider (launch-time 'refresh',
-# uninstall-time 'cleanup'). Best-effort by contract: a provider self-gates
-# on its own state files (unprovisioned → silent no-op), and a failing
-# provider never blocks the launch or uninstall driving the loop.
+# uninstall-time 'cleanup'): the libexec/qs-auth-* scripts, then the Swift
+# ones. Best-effort by contract: a provider self-gates on its own state
+# files (unprovisioned → silent no-op), and a failing provider never blocks
+# the launch or uninstall driving the loop.
 run_all_auth_providers() {
     local verb="$1" script
     for script in "$QS_LIBEXEC_DIR"/qs-auth-*; do
         [[ -x "$script" ]] || continue
         run_auth_provider "${script##*/qs-auth-}" "$verb" || true
     done
+    run_swift_providers "$verb" || true
 }
 
 # Retire what builds before Quicksand.app set up for one broker: unload its
@@ -1441,14 +1458,15 @@ cmd_gcp_token() {
 }
 
 # Provision per-sandbox app-secret access via 1Password — a thin dispatcher
-# into the op auth provider (libexec/qs-auth-op), which owns the whole flow:
-# vault, scoped service account, token storage, launch-time staging.
+# into the Swift 1Password provider (app/Sources/QuicksandCore/
+# OnePasswordProvider.swift), which owns the whole flow: vault, scoped
+# service account, token storage, launch-time staging.
 cmd_op_auth() {
     (( ${#COMMAND_ARGS[@]} == 0 )) \
         || abort "qs op-auth doesn't accept '--' args"
-    local args=()
+    local args=(--provider op)
     [[ "$OP_WRITE" == "true" ]] && args+=(--write)
-    run_auth_provider op provision "${args[@]+"${args[@]}"}" || exit $?
+    run_swift_providers provision "${args[@]}" || exit $?
 }
 
 # Turn Docker on (or refresh it) for a sandbox, letting agents run

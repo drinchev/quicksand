@@ -299,7 +299,20 @@ It keeps `parse_args`, because the commands still in bash need the values it
 sets; a Swift test runs it on a table of command lines and requires the same
 result as `QsCLI.parse`, and bats compares the error messages end to end.
 
-Next: commands move over one by one (`docker`, the credential commands,
+Credential providers are moving to Swift one at a time, as
+`CredentialProvider`s in `QuicksandCore`: 1Password first
+(`OnePasswordProvider`), then GitHub, then Google Cloud. A provider drives
+its host tool (`op`, …) through a `CommandRunner` — the real one runs each
+call in a process group of its own with a deadline; tests use a fake — and
+the same code serves every caller: the credentials broker calls it
+directly, and qs.bash reaches it through the qs command's hidden
+`qs _credentials refresh|cleanup|provision …` (the qs command exports
+`QS_SWIFT_BIN`, its own path, when it hands a command to qs.bash). Run from
+the qs command, providers keep your shell's environment (so `op` keeps its
+session variables); from the app they get a clean one with your login
+shell's PATH. Their files on disk are unchanged.
+
+Next: GitHub and Google Cloud, then commands move over one by one (`docker`,
 `clone`/`memory`/`ssh-auth`, `uninstall`, `build`, `shell`/`claude`), and
 finally `qs.bash` goes away.
 

@@ -30,9 +30,11 @@ import Testing
             chmod(url.path, 0o755)
         }
 
-        func broker(timeout: TimeInterval = 10, libexec: URL? = nil) -> AuthBroker {
+        func broker(timeout: TimeInterval = 10, libexec: URL? = nil,
+                    swiftProviders: [CredentialProvider] = []) -> AuthBroker {
             AuthBroker(paths: fx.paths, libexec: libexec ?? self.libexec,
-                       hostPath: { "/opt/test/bin:/usr/bin:/bin" }, providerTimeout: timeout)
+                       hostPath: { "/opt/test/bin:/usr/bin:/bin" }, providerTimeout: timeout,
+                       swiftProviders: swiftProviders)
         }
 
         var events: [BrokerEvent] {
@@ -160,6 +162,22 @@ import Testing
         #expect(why.contains("qs build work"))
     }
 
+    @Test func runsSwiftProvidersAlongsideTheScriptsInNameOrder() throws {
+        let s = try Setup()
+        try s.provider("aaa", #"echo "from a script""#)
+        try s.provider("zzz", "true")
+        let swift = StubProvider(name: "mmm", says: ["WARNING: from Swift"], outcome: .ok)
+        let slow = StubProvider(name: "nnn", says: [], outcome: .timedOut)
+        let (reply, _) = try run(s, s.broker(timeout: 7, swiftProviders: [swift, slow]), request: "refresh\n")
+
+        #expect(reply == "from a script\nWARNING: from Swift\nWARNING: the host's nnn credential refresh gave up after 7s — it may be waiting for you to approve or unlock something on the host.\ndone\n")
+        #expect(s.events.last?.providers == "aaa=ok,mmm=ok,nnn=timeout,zzz=ok")
+        #expect(s.events.last?.result == "error")
+        // The provider got this sandbox's directories.
+        #expect(swift.seen.first?.sandbox == "work")
+        #expect(swift.seen.first?.privateDir.standardizedFileURL.path == s.priv.standardizedFileURL.path)
+    }
+
     @Test func repliesAreCleanAndCapped() {
         #expect(AuthBroker.replyLine("a\u{7}b\tc") == Data("abc\n".utf8))
         #expect(AuthBroker.replyLine(String(repeating: "x", count: 900)).count == 501)
@@ -171,4 +189,31 @@ import Testing
         #expect(HostEnvironment.askShell("/nonexistent/shell", flags: ["-l"], timeout: 1) == nil)
         #expect(HostEnvironment.loginShellPath(shell: "/nonexistent/shell", timeout: 1) == HostEnvironment.fallbackPath)
     }
+}
+
+/// A Swift provider for broker tests: says what it's told, records what it got.
+final class StubProvider: CredentialProvider, @unchecked Sendable {
+    let name: String
+    let says: [String]
+    let outcome: ProviderOutcome
+    private let lock = NSLock()
+    private var contexts: [ProviderContext] = []
+
+    init(name: String, says: [String], outcome: ProviderOutcome) {
+        self.name = name
+        self.says = says
+        self.outcome = outcome
+    }
+
+    var seen: [ProviderContext] { lock.withLock { contexts } }
+
+    func refresh(_ ctx: ProviderContext) -> ProviderOutcome {
+        lock.withLock { contexts.append(ctx) }
+        for line in says {
+            ctx.emit(line.hasPrefix("WARNING: ") ? .warning(String(line.dropFirst(9))) : .info(line))
+        }
+        return outcome
+    }
+
+    func cleanup(_ ctx: ProviderContext) -> ProviderOutcome { .ok }
 }

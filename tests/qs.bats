@@ -1051,158 +1051,83 @@ gcloud_provision_stub() {
 
 
 ###############################################################################
-# 1Password auth provider (libexec/qs-auth-op; op stubbed)
+# 1Password — the provider is Swift (OnePasswordProvider, tested there);
+# qs.bash reaches it through the qs command's hidden `_credentials`.
 ###############################################################################
 
-# Execute the provider the way qs's run_auth_provider does: verb as argv,
-# context via QS_* env, stubs first on PATH. The sandbox name is fixed to
-# 'work' (never inherited — the suite may itself run inside a sandbox that
-# exports QS_SANDBOX_NAME); override the private dir per-test via OP_PRIV.
-op_exec() {
-    run env PATH="$STUBS:$PATH" \
-        QS_SANDBOX_NAME=work \
-        QS_PRIVATE_DIR="${OP_PRIV:-$BATS_TEST_TMPDIR/priv}" \
-        QS_INSTALL_DIR="$BATS_TEST_TMPDIR" \
-        "$REPO_COPY/libexec/qs-auth-op" "$@"
+# A stand-in for the Swift qs that records how qs.bash called it.
+swift_stub() {
+    make_stub qs-swift 'printf "%s\n" "$*" >> "$STUB_LOG"'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
 }
 
-# An op stub covering the whole provisioning flow: signed in, vault absent
-# (so the create path runs), service account minted, item stored.
-op_provision_stub() {
-    make_stub op 'echo "op $*" >> "$STUB_LOG"
-        case "$1 $2" in
-            "vault get") exit 1 ;;                      # not yet present
-            "service-account create") echo "ops_fake-token" ;;
-        esac
-        exit 0'
-}
-
-@test "qs-auth-op rejects unknown verbs" {
-    op_exec frobnicate
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"usage: qs-auth-op"* ]]
-}
-
-@test "qs-auth-op provision creates vault + scoped SA and records the manifest" {
-    op_provision_stub
-    op_exec provision
-    [ "$status" -eq 0 ]
-    grep -q "vault create qs-work" "$STUB_LOG"
-    grep -q "service-account create qs-work --expires-in 90d --vault qs-work:read_items" "$STUB_LOG"
-    grep -q "item create --category Password --title quicksand-service-account --vault qs-work" "$STUB_LOG"
-    [ "$(cat "$BATS_TEST_TMPDIR/op-work")" == "$(printf 'qs-work\tquicksand-service-account\tqs-work')" ]
-    [[ "$output" == *"read-only; pass --write"* ]]
-}
-
-@test "qs-auth-op provision --write grants write_items and drops the hint" {
-    op_provision_stub
-    op_exec provision --write
-    [ "$status" -eq 0 ]
-    grep -q -- "--vault qs-work:read_items,write_items" "$STUB_LOG"
-    [[ "$output" != *"read-only; pass --write"* ]]
-}
-
-@test "qs-auth-op provision reuses an existing vault" {
-    make_stub op 'echo "op $*" >> "$STUB_LOG"
-        case "$1 $2" in
-            "service-account create") echo "ops_fake-token" ;;
-        esac
-        exit 0'                                          # vault get succeeds
-    op_exec provision
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"already exists"* ]]
-    ! grep -q "vault create" "$STUB_LOG"
-}
-
-@test "qs-auth-op refresh stages the token 0600 from the vault" {
-    make_stub op 'echo "op $*" >> "$STUB_LOG"
-        [[ "$1" == "read" ]] && echo "ops_staged-token"
-        exit 0'
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    op_exec refresh
-    [ "$status" -eq 0 ]
-    grep -q "read op://qs-work/quicksand-service-account/password" "$STUB_LOG"
-    [ "$(cat "$BATS_TEST_TMPDIR/priv/op-token")" == "ops_staged-token" ]
-    [ "$(/usr/bin/stat -f %Lp "$BATS_TEST_TMPDIR/priv/op-token")" == "600" ]
-}
-
-@test "qs-auth-op refresh is a no-op for a sandbox without op" {
-    make_stub op 'echo "op $*" >> "$STUB_LOG"; exit 0'
-    op_exec refresh
-    [ "$status" -eq 0 ]
-    [ ! -f "$STUB_LOG" ]
-    [ ! -e "$BATS_TEST_TMPDIR/priv/op-token" ]
-}
-
-@test "qs-auth-op refresh warns but succeeds when the vault is unreadable" {
-    make_stub op 'exit 1'                               # locked / no access
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    op_exec refresh
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Could not read the 1Password token"* ]]
-    [ ! -e "$BATS_TEST_TMPDIR/priv/op-token" ]
-}
-
-@test "qs-auth-op refresh retries with the app integration stated in the environment" {
-    # op as it behaves when macOS hides 1Password's settings file from it.
-    make_stub op 'echo "op $* biometric=${OP_BIOMETRIC_UNLOCK_ENABLED:-unset}" >> "$STUB_LOG"
-        if [[ "${OP_BIOMETRIC_UNLOCK_ENABLED:-}" != "true" ]]; then
-            echo "No accounts configured for use with 1Password CLI." >&2; exit 1
-        fi
-        echo "ops_via-env"'
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    op_exec refresh
-    [ "$status" -eq 0 ]
-    [[ "$output" != *"WARNING"* ]]
-    [ "$(cat "$BATS_TEST_TMPDIR/priv/op-token")" == "ops_via-env" ]
-    [ "$(grep -c "^op read" "$STUB_LOG")" -eq 2 ]
-    grep -q "biometric=unset" "$STUB_LOG"
-    grep -q "biometric=true" "$STUB_LOG"
-}
-
-@test "qs-auth-op refresh passes on op's own error when the read fails" {
-    make_stub op 'echo "[ERROR] 2026/11/18 connecting to desktop app: not running" >&2; exit 1'
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    op_exec refresh
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Could not read the 1Password token for 'work' (op said: [ERROR] 2026/11/18 connecting to desktop app: not running) — unlock"* ]]
-    [ ! -e "$BATS_TEST_TMPDIR/priv/op-token" ]
-}
-
-@test "qs-auth-op cleanup deletes the token item and reminds about the SA" {
-    make_stub op 'echo "op $*" >> "$STUB_LOG"; exit 0'
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    op_exec cleanup
-    [ "$status" -eq 0 ]
-    grep -q "item delete quicksand-service-account --vault qs-work" "$STUB_LOG"
-    [[ "$output" == *"Revoke the service account 'qs-work'"* ]]
-    [[ "$output" == *"vault 'qs-work' and its secrets intact"* ]]
-    [ ! -f "$BATS_TEST_TMPDIR/op-work" ]
-}
-
-@test "cmd_op_auth dispatches --write through the provider" {
-    op_provision_stub
-    qs_run 'PATH="$STUBS:$PATH"; COMMAND_ARGS=(); OP_WRITE=true
-            SANDBOX_NAME=work
+@test "cmd_op_auth hands provisioning to the Swift provider, with --write" {
+    swift_stub
+    qs_run 'COMMAND_ARGS=(); OP_WRITE=true; SANDBOX_NAME=work
             QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
             cmd_op_auth'
     [ "$status" -eq 0 ]
-    grep -q -- "--vault qs-work:read_items,write_items" "$STUB_LOG"
-    [ -f "$BATS_TEST_TMPDIR/op-work" ]
+    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider op --write --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
+}
+
+@test "cmd_op_auth fails when the Swift provider does" {
+    make_stub qs-swift 'echo "ERROR: not signed in" >&2; exit 1'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
+    qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_op_auth'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not signed in"* ]]
 }
 
 # Regression: in real runs derive_constants declares the qs globals
 # readonly, and bash rejects `VAR=x cmd` env-prefix assignments for
 # readonly names — the dispatch must build the child env via `env`.
-@test "run_auth_provider works when qs constants are readonly" {
-    make_stub op '[[ "$1" == "read" ]] && echo "tok-ro"; exit 0'
-    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
-    qs_run 'PATH="$STUBS:$PATH"; SANDBOX_NAME=work
+@test "run_all_auth_providers runs the scripts and the Swift providers with readonly constants" {
+    swift_stub
+    # A provider script next to the real ones (which no-op: nothing is
+    # provisioned under this install dir).
+    printf '#!/bin/bash\necho "script $1 $QS_SANDBOX_NAME" >> "$STUB_LOG"\n' > "$REPO_COPY/libexec/qs-auth-aaa"
+    chmod +x "$REPO_COPY/libexec/qs-auth-aaa"
+    qs_run 'SANDBOX_NAME=work
             readonly QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
             run_all_auth_providers refresh'
     [ "$status" -eq 0 ]
     [[ "$output" != *"readonly variable"* ]]
-    [ "$(cat "$BATS_TEST_TMPDIR/priv/op-token")" == "tok-ro" ]
+    [ "$(sed -n 1p "$STUB_LOG")" == "script refresh work" ]
+    # The Swift providers run last.
+    [ "$(tail -n 1 "$STUB_LOG")" == "_credentials refresh --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
+}
+
+@test "qs.bash run directly says 1Password needs the qs command" {
+    unset QS_SWIFT_BIN
+    qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_op_auth'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"handled by the qs command"* ]]
+}
+
+@test "the Swift qs stages the 1Password token through a real op stub" {
+    need_qs_swift
+    make_stub op 'echo "op $*" >> "$STUB_LOG"; [[ "$1" == "read" ]] && echo "ops_staged-token"; exit 0'
+    printf 'qs-work\tquicksand-service-account\tqs-work\n' > "$BATS_TEST_TMPDIR/op-work"
+    PATH="$STUBS:$PATH" run "$QS_SWIFT_BUILT" _credentials refresh --sandbox work \
+        --private-dir "$BATS_TEST_TMPDIR/priv" --install-dir "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    grep -q "op read op://qs-work/quicksand-service-account/password" "$STUB_LOG"
+    [ "$(cat "$BATS_TEST_TMPDIR/priv/op-token")" == "ops_staged-token" ]
+    [ "$(/usr/bin/stat -f %Lp "$BATS_TEST_TMPDIR/priv/op-token")" == "600" ]
+}
+
+@test "the Swift qs hands itself to qs.bash as QS_SWIFT_BIN" {
+    need_qs_swift
+    local fake="$BATS_TEST_TMPDIR/fake-qs.bash"
+    printf '#!/bin/bash\necho "$QS_SWIFT_BIN"\n' > "$fake"
+    QS_BASH="$fake" run "$QS_SWIFT_BUILT" build work
+    [ "$status" -eq 0 ]
+    [ "$output" == "$(cd "$(dirname "$QS_SWIFT_BUILT")" && pwd -P)/qs" ]
 }
 
 

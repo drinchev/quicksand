@@ -542,14 +542,14 @@ run_auth_provider() {
         "$script" "$@"
 }
 
-# Run the credential providers that are in Swift (1Password so far) through
+# Run the credential providers that are in Swift (GitHub, 1Password) through
 # the qs command: `qs _credentials VERB …` with the same context the bash
 # providers get. The qs command sets QS_SWIFT_BIN to itself before handing a
 # command to this script; run directly, there is no Swift side to call.
 run_swift_providers() {
     local verb="$1"; shift
     if [[ -z "${QS_SWIFT_BIN:-}" || ! -x "$QS_SWIFT_BIN" ]]; then
-        warn "1Password is handled by the qs command, and qs.bash was run directly — $verb skipped for it. Run: qs ..."
+        warn "GitHub and 1Password are handled by the qs command, and qs.bash was run directly — $verb skipped for them. Run: qs ..."
         return 1
     fi
     "$QS_SWIFT_BIN" _credentials "$verb" "$@" \
@@ -1025,7 +1025,9 @@ do_clone() {
 
         # Offer a repo-scoped gh token (API only; transport stays on the key).
         [[ -n "${CLONE_SKIP_TOKEN_SETUP:-}" ]] \
-            || run_auth_provider gh provision "$owner" "$gh_repo" "$repo_name"
+            || run_swift_providers provision --provider gh \
+                --owner "$owner" --repo "$gh_repo" --token-name "$repo_name" \
+            || true
     else
         debug "Non-GitHub URL; skipping deploy-key generation"
     fi
@@ -1422,7 +1424,8 @@ cmd_clone() {
 }
 
 # Set up (or refresh) the gh token for a repo in an existing sandbox — a
-# thin dispatcher into the gh auth provider (libexec/qs-auth-gh). The repo
+# thin dispatcher into the Swift GitHub provider (app/Sources/QuicksandCore/
+# GitHubProvider.swift), which owns the token flow. The repo
 # can be given as OWNER/REPO or a GitHub URL, or omitted when the sandbox
 # has exactly one recorded GitHub clone; resolving that stays here (CLI
 # parsing and the clone manifest are qs's domain, the PAT flow is not).
@@ -1435,7 +1438,8 @@ cmd_gh_auth() {
     elif ! detect_single_github_clone; then
         abort "Specify which repo: qs gh-auth $SANDBOX_NAME OWNER/REPO"
     fi
-    run_auth_provider gh provision "$PG_OWNER" "$PG_REPO" "$PG_NAME" || exit $?
+    run_swift_providers provision --provider gh \
+        --owner "$PG_OWNER" --repo "$PG_REPO" --token-name "$PG_NAME" || exit $?
 }
 
 # Provision (or refresh) the GCP service account for a sandbox — a thin

@@ -136,7 +136,7 @@ public struct OnePasswordProvider: CredentialProvider {
 
         do {
             try FileManager.default.createDirectory(at: ctx.privateDir, withIntermediateDirectories: true)
-            try Self.writePrivate(token + "\n", to: ctx.privateDir.appendingPathComponent("op-token"))
+            try CredentialFiles.writePrivate(token + "\n", to: ctx.privateDir.appendingPathComponent("op-token"))
         } catch {
             ctx.emit(.warning("Could not stage the 1Password token for '\(ctx.sandbox)': \(error.localizedDescription). Continuing without it."))
         }
@@ -160,17 +160,6 @@ public struct OnePasswordProvider: CredentialProvider {
         for _ in 0..<3 where String(data: bytes, encoding: .utf8) == nil && !bytes.isEmpty { bytes.removeLast() }
         text = String(decoding: bytes, as: UTF8.self)
         return text.trimmingCharacters(in: .whitespaces)
-    }
-
-    /// Write `text` to `url` readable by its owner only, whatever the umask.
-    static func writePrivate(_ text: String, to url: URL) throws {
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { close(fd) }
-        guard fchmod(fd, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        let data = Data(text.utf8)
-        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        guard written == data.count else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     // MARK: - cleanup

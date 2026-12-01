@@ -2,7 +2,8 @@
 # Remove the transient 1Password service-account token when the LAST session
 # of this sandbox ends, so it never lingers in the workspace between
 # sessions — the host re-stages it from your 1Password on the next launch
-# (libexec/qs-auth-op), or on the next SSH login via the credential broker.
+# (the 1Password provider in the qs command / Quicksand.app), or on the next
+# SSH login via the credential broker.
 #
 # "Last" matters: sessions overlap (a local `qs claude` beside an SSH login,
 # or the several short logins an SSH client makes while a long one is

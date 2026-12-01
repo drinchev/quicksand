@@ -5,7 +5,8 @@ import os
 /// Credential refresh for sandboxes (the `qs-auth-refresh` client), inside
 /// the app.
 ///
-/// `qs shell` / `qs claude` run the auth providers (libexec/qs-auth-*) on the
+/// `qs shell` / `qs claude` run the auth providers (`CredentialProviders` in
+/// Swift, and the libexec/qs-auth-* scripts not yet moved) on the
 /// host just before entering a sandbox: the ~1 h GCP token is re-minted, the
 /// 1Password token is read from the host's own 1Password. A session that
 /// doesn't start from qs (an SSH login) or outlives its token has no such
@@ -36,6 +37,11 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
     /// The PATH providers run with (where `op` and `gcloud` are).
     private let hostPath: @Sendable () -> String
     private let providerTimeout: TimeInterval
+    /// Providers implemented in Swift, run in-process; the rest are the
+    /// libexec/qs-auth-* scripts.
+    private let swiftProviders: [CredentialProvider]
+    /// The runner Swift providers drive their tools with, for a PATH.
+    private let makeRunner: @Sendable (String) -> CommandRunner
     private let ownerUID: uid_t
     private let log = Logger(subsystem: "com.quicksand", category: "auth")
 
@@ -48,9 +54,13 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
                 libexec: URL? = HostEnvironment.quicksandDir()?.appendingPathComponent("libexec"),
                 hostPath: @escaping @Sendable () -> String = { HostEnvironment.cachedLoginShellPath },
                 providerTimeout: TimeInterval = defaultProviderTimeout,
+                swiftProviders: [CredentialProvider] = CredentialProviders.all,
+                runner: (@Sendable (String) -> CommandRunner)? = nil,
                 ownerUID: uid_t = getuid()) {
         self.paths = paths
         self.libexec = libexec
+        self.swiftProviders = swiftProviders
+        self.makeRunner = runner ?? { HostCommandRunner(path: $0) }
         self.hostPath = hostPath
         self.providerTimeout = providerTimeout
         self.ownerUID = ownerUID
@@ -99,26 +109,45 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
             return 1 << 8
         }
 
+        // Scripts and Swift providers together, in name order.
+        enum Provider { case script(URL), swift(CredentialProvider) }
+        let scripts = Self.providers(in: libexec).map { url in
+            (String(url.lastPathComponent.dropFirst("qs-auth-".count)), Provider.script(url))
+        }
+        let all = (scripts + swiftProviders.map { ($0.name, Provider.swift($0)) }).sorted { $0.0 < $1.0 }
+
         var outcomes: [String] = []
-        for provider in Self.providers(in: libexec) {
-            let name = String(provider.lastPathComponent.dropFirst("qs-auth-".count))
-            let run = runProvider(provider, sandbox: sandbox)
-            for line in run.output.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
+        for (name, provider) in all {
+            let lines: [Data]
+            let outcome: String
+            switch provider {
+            case .script(let url):
+                let run = runProvider(url, sandbox: sandbox)
+                lines = run.output.split(separator: UInt8(ascii: "\n")).map { Data($0) }
+                switch run.outcome {
+                case .exited(0): outcome = "ok"
+                case .exited(let code): outcome = "exit \(code)"
+                case .timedOut: outcome = "timeout"
+                case .notStarted: outcome = "error"
+                }
+            case .swift(let p):
+                let said = Collected()
+                let ctx = ProviderContext(sandbox: sandbox, privateDir: paths.privateDir(sandbox),
+                                          installDir: paths.installDir, runner: makeRunner(hostPath()),
+                                          deadline: Date().addingTimeInterval(providerTimeout),
+                                          emit: { said.add($0.rendered) })
+                outcome = p.refresh(ctx) == .timedOut ? "timeout" : "ok"
+                lines = said.all.map { Data($0.utf8) }
+            }
+            for line in lines where !line.isEmpty {
                 log.info("\(sandbox, privacy: .public) \(name, privacy: .public): \(String(decoding: line, as: UTF8.self), privacy: .public)")
-                client.write(Self.replyLine(Data(line)))
+                client.write(Self.replyLine(line))
             }
-            switch run.outcome {
-            case .exited(0):
-                outcomes.append("\(name)=ok")
-            case .exited(let code):
-                outcomes.append("\(name)=exit \(code)")
-            case .timedOut:
+            if outcome == "timeout" {
                 client.write(Self.replyLine("WARNING: the host's \(name) credential refresh gave up after \(Int(providerTimeout))s — it may be waiting for you to approve or unlock something on the host."))
-                outcomes.append("\(name)=timeout")
-            case .notStarted:
-                outcomes.append("\(name)=error")
             }
-            log.info("\(sandbox, privacy: .public) \(name, privacy: .public): \(outcomes.last ?? "", privacy: .public)")
+            outcomes.append("\(name)=\(outcome)")
+            log.info("\(sandbox, privacy: .public) \(name, privacy: .public): \(outcome, privacy: .public)")
         }
         client.write(Self.replyLine("done"))
 
@@ -222,4 +251,12 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
                                          fields: fields.map { ($0.0, Data($0.1.utf8)) }, started: started)
         if let line { try? EventWriter.append(line, to: paths.eventsLog) }
     }
+}
+
+/// Messages a provider emits, gathered across threads.
+final class Collected: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
 }

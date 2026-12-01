@@ -24,6 +24,9 @@ func runBash() -> Never {
         fail("qs: can't find \(LegacyCLI.scriptName) — reinstall Quicksand.app, or set QS_BASH to its path",
              status: 127)
     }
+    // qs.bash calls back into this command for what has moved to Swift
+    // (`qs _credentials …`).
+    if let me = LegacyCLI.currentExecutable() { setenv("QS_SWIFT_BIN", me.path, 1) }
     var argv: [UnsafeMutablePointer<CChar>?] = [strdup(LegacyCLI.bash), strdup(script.path)]
     for i in 1..<Int(CommandLine.argc) {
         argv.append(CommandLine.unsafeArgv[i].map { strdup($0) } ?? nil)
@@ -39,6 +42,17 @@ let env = ProcessInfo.processInfo.environment
 // The same refusals qs.bash makes before it looks at any argument.
 if geteuid() == 0 { abort("this script should not be run as root") }
 if !(env["QS_SESSION_ID"] ?? "").isEmpty { abort("already inside a quicksand sandbox") }
+
+// Hidden commands qs.bash calls back with (not in --help, not parsed by
+// parse_args).
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == CredentialsCommand.name {
+    let status = CredentialsCommand.run(
+        Array(CommandLine.arguments.dropFirst(2)),
+        runner: HostCommandRunner(environment: env),
+        out: { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) },
+        err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) })
+    exit(status)
+}
 
 switch QsCLI.parse(Array(CommandLine.arguments.dropFirst()),
                    defaults: QsCLI.splitDefaults(env["QUICKSAND_ARGS"] ?? ""),

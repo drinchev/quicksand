@@ -234,15 +234,15 @@ and the next build of each sandbox removes what earlier builds left
 must be exactly `refresh` (≤ 64 bytes, 10 s); anything else gets
 `qs-auth-broker: unknown request`. One refresh runs per sandbox at a time; a
 request that arrives meanwhile waits for it (up to 95 s, less than the
-client's 100 s) and gets `done`, logged as `shared`. Each provider in the
-app's own `libexec/` (`Contents/Resources/quicksand/libexec`) runs `refresh`
-with qs's environment contract (`QS_SANDBOX_NAME`, `QS_PRIVATE_DIR`,
-`QS_INSTALL_DIR`, `QS_VERBOSE=0`) and the PATH of the host user's login shell
+client's 100 s) and gets `done`, logged as `shared`. Each provider
+(`CredentialProviders.all`, in name order) runs its `refresh` in-process for
+that sandbox, with a 30 s deadline; the tools it drives run with a clean
+environment and the PATH of the host user's login shell
 (`HostEnvironment.loginShellPath`, asked once at startup: `-l -i`, then `-l`,
-then a fallback), in a process group of its own with a 30 s deadline that
-stops the whole group. Output goes to a file (≤ 4000 bytes) so a straggler
-can't hold the connection; each line goes to the client with control
-characters stripped and cut at 500 bytes, then `done`. The event records each
+then a fallback), each in a process group of its own that the deadline
+stops whole, with output in a file so a straggler can't hold the
+connection. Each message goes to the client with control characters
+stripped and cut at 500 bytes, then `done`. The event records each
 provider's outcome (`gcp=ok,op=timeout`). Nothing about this is stored per
 sandbox any more: no spec, no staged script, no pinned PATH.
 
@@ -279,7 +279,7 @@ are the script's; arguments pass through as raw bytes). It looks for
 
 1. `$QS_BASH`, when set (tests, development);
 2. `Contents/Resources/quicksand/qs.bash` inside the app, where `bundle.sh`
-   copies it with `profile.d/`, `logout.d/`, `config/` and `libexec/`;
+   copies it with `profile.d/`, `logout.d/` and `config/`;
 3. the nearest directory above the executable holding `qs.bash` and
    `profile.d/` — a checkout, for `app/.build/debug/qs`.
 
@@ -299,23 +299,32 @@ It keeps `parse_args`, because the commands still in bash need the values it
 sets; a Swift test runs it on a table of command lines and requires the same
 result as `QsCLI.parse`, and bats compares the error messages end to end.
 
-Credential providers are moving to Swift one at a time, as
-`CredentialProvider`s in `QuicksandCore`: 1Password
-(`OnePasswordProvider`) and GitHub (`GitHubProvider`) so far, Google Cloud
-next. A provider drives its host tool (`op`, `gh`, …) through a `CommandRunner` — the real one runs each
+Credential providers are Swift (done): `CredentialProvider`s in
+`QuicksandCore` — Google Cloud (`GoogleCloudProvider`), GitHub
+(`GitHubProvider`) and 1Password (`OnePasswordProvider`); the
+`libexec/qs-auth-*` scripts are gone. A provider drives its host tool
+(`gcloud`, `gh`, `op`) through a `CommandRunner` — the real one runs each
 call in a process group of its own with a deadline; tests use a fake — and
 the same code serves every caller: the credentials broker calls it
 directly, and qs.bash reaches it through the qs command's hidden
-`qs _credentials refresh|cleanup|provision …` (the qs command exports
+`qs _credentials refresh|cleanup|provision|mint …` (the qs command exports
 `QS_SWIFT_BIN`, its own path, when it hands a command to qs.bash). Run from
 the qs command, providers keep your shell's environment (so `op` keeps its
 session variables); from the app they get a clean one with your login
-shell's PATH. Their files on disk are unchanged. Questions at the terminal
-(GitHub's pasted token) go through a `SecretPrompt`: the real one reads
-stdin with echo off and puts the terminal back even on Ctrl-C, and asks
-nothing when stdin isn't a terminal.
+shell's PATH. Questions at the terminal (the GCP owner project, GitHub's
+pasted token) go through a `TerminalPrompt`: the real one reads stdin
+(with echo off for a secret, putting the terminal back even on Ctrl-C), and
+nothing is asked when stdin isn't a terminal.
 
-Next: Google Cloud, then commands move over one by one (`docker`,
+The sandbox can write its workspace's `_quicksand/`, so a provider never
+takes an instruction from a file there. Google Cloud reads the account to
+impersonate from the host-side `~/.config/quicksand/gcp-NAME.account` (new
+with the Swift provider; older setups fall back to the role manifest
+`gcp-NAME`) and only if it is the sandbox's own
+`qs-NAME@OWNER.iam.gserviceaccount.com`; the workspace's `gcp-sa` is only
+written, for the sandbox to read.
+
+Next: commands move over one by one (`docker`,
 `clone`/`memory`/`ssh-auth`, `uninstall`, `build`, `shell`/`claude`), and
 finally `qs.bash` goes away.
 

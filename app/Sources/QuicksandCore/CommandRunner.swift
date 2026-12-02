@@ -20,6 +20,17 @@ public struct CommandResult: Equatable, Sendable {
     public var succeeded: Bool { status == 0 && !timedOut }
     public var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
     public var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+
+    /// The tool's first three stderr lines on one line, at most 300 bytes —
+    /// enough to say why it failed in a warning ("locked", "login expired").
+    public var stderrSummary: String {
+        let lines = stderrText.split(separator: "\n", omittingEmptySubsequences: false)
+        var text = lines.prefix(3).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
+        while text.contains("  ") { text = text.replacingOccurrences(of: "  ", with: " ") }
+        var bytes = Data(text.utf8.prefix(300))
+        for _ in 0..<3 where String(data: bytes, encoding: .utf8) == nil && !bytes.isEmpty { bytes.removeLast() }
+        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// Runs the host tools credential providers drive. Swapped for a fake in

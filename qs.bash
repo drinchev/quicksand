@@ -39,13 +39,6 @@ readonly QS_QUICKSAND_MD="$QS_REPO_DIR/config/quicksand.md"
 # _quicksand/ by the build; profile.d/30-claude-config.sh adds each top-level
 # key to the sandbox's ~/.claude/settings.json only while that key is absent.
 readonly QS_CLAUDE_SETTINGS_TEMPLATE="$QS_REPO_DIR/config/claude-settings.json"
-# Auth providers, one per credential integration, each owning its
-# provision/refresh/cleanup lifecycle: host-side scripts (libexec/qs-auth-*,
-# behind a small QS_* env contract — see run_auth_provider) and, as they
-# move over, Swift ones run through the qs command (run_swift_providers).
-# Nothing is staged into the sandbox, so provider edits don't trigger
-# rebuilds.
-readonly QS_LIBEXEC_DIR="$QS_REPO_DIR/libexec"
 # Docker (see `qs docker`): the sandbox-side client. Quicksand.app serves it
 # for sandboxes with Docker on (app/Sources/QuicksandCore/DockerBroker.swift,
 # policy in DockerPolicy.swift).
@@ -522,52 +515,28 @@ cleanup_memory_artifacts() {
     rm -f "$QS_MEMORY_MANIFEST"
 }
 
-# Invoke an auth provider (libexec/qs-auth-NAME) with the env contract every
-# provider receives: the sandbox name, its workspace-private dir, the host
-# install dir (where manifests live), and verbosity. Providers own their own
-# file and manifest layout under those roots — qs holds nothing
-# provider-specific beyond this dispatch.
-run_auth_provider() {
-    local provider="$1"; shift
-    local script="$QS_LIBEXEC_DIR/qs-auth-$provider"
-    [[ -x "$script" ]] || abort "auth provider missing or not executable: $script"
-    # Via `env`, not shell env-prefix assignments: QS_PRIVATE_DIR is a
-    # readonly global (derive_constants), and bash rejects `VAR=x cmd`
-    # for readonly names even though it only targets the child's
-    # environment.
-    env QS_SANDBOX_NAME="$SANDBOX_NAME" \
-        QS_PRIVATE_DIR="$QS_PRIVATE_DIR" \
-        QS_INSTALL_DIR="$INSTALL_DIR" \
-        QS_VERBOSE="$QS_VERBOSE" \
-        "$script" "$@"
-}
-
-# Run the credential providers that are in Swift (GitHub, 1Password) through
-# the qs command: `qs _credentials VERB …` with the same context the bash
-# providers get. The qs command sets QS_SWIFT_BIN to itself before handing a
-# command to this script; run directly, there is no Swift side to call.
-run_swift_providers() {
+# Run the credential providers (Google Cloud, GitHub, 1Password — Swift, in
+# QuicksandCore) through the qs command: `qs _credentials VERB …` with the
+# sandbox and its directories. Each provider owns its provision/refresh/
+# cleanup lifecycle and its own files under those directories. The qs
+# command sets QS_SWIFT_BIN to itself before handing a command to this
+# script; run directly, there is no Swift side to call.
+run_credentials() {
     local verb="$1"; shift
     if [[ -z "${QS_SWIFT_BIN:-}" || ! -x "$QS_SWIFT_BIN" ]]; then
-        warn "GitHub and 1Password are handled by the qs command, and qs.bash was run directly — $verb skipped for them. Run: qs ..."
+        warn "Credentials are handled by the qs command, and qs.bash was run directly — $verb skipped. Run: qs ..."
         return 1
     fi
     "$QS_SWIFT_BIN" _credentials "$verb" "$@" \
         --sandbox "$SANDBOX_NAME" --private-dir "$QS_PRIVATE_DIR" --install-dir "$INSTALL_DIR"
 }
 
-# Run VERB across every installed auth provider (launch-time 'refresh',
-# uninstall-time 'cleanup'): the libexec/qs-auth-* scripts, then the Swift
-# ones. Best-effort by contract: a provider self-gates on its own state
-# files (unprovisioned → silent no-op), and a failing provider never blocks
-# the launch or uninstall driving the loop.
+# Run VERB across every credential provider (launch-time 'refresh',
+# uninstall-time 'cleanup'). Best-effort by contract: a provider self-gates
+# on its own state files (unprovisioned → silent no-op), and a failing
+# provider never blocks the launch or uninstall driving it.
 run_all_auth_providers() {
-    local verb="$1" script
-    for script in "$QS_LIBEXEC_DIR"/qs-auth-*; do
-        [[ -x "$script" ]] || continue
-        run_auth_provider "${script##*/qs-auth-}" "$verb" || true
-    done
-    run_swift_providers "$verb" || true
+    run_credentials "$1" || true
 }
 
 # Retire what builds before Quicksand.app set up for one broker: unload its
@@ -1025,7 +994,7 @@ do_clone() {
 
         # Offer a repo-scoped gh token (API only; transport stays on the key).
         [[ -n "${CLONE_SKIP_TOKEN_SETUP:-}" ]] \
-            || run_swift_providers provision --provider gh \
+            || run_credentials provision --provider gh \
                 --owner "$owner" --repo "$gh_repo" --token-name "$repo_name" \
             || true
     else
@@ -1438,19 +1407,22 @@ cmd_gh_auth() {
     elif ! detect_single_github_clone; then
         abort "Specify which repo: qs gh-auth $SANDBOX_NAME OWNER/REPO"
     fi
-    run_swift_providers provision --provider gh \
+    run_credentials provision --provider gh \
         --owner "$PG_OWNER" --repo "$PG_REPO" --token-name "$PG_NAME" || exit $?
 }
 
 # Provision (or refresh) the GCP service account for a sandbox — a thin
-# dispatcher into the gcp auth provider (libexec/qs-auth-gcp), which owns the
-# whole flow: owner-project prompt, SA + role grants, impersonation, token.
+# dispatcher into the Swift Google Cloud provider (app/Sources/QuicksandCore/
+# GoogleCloudProvider.swift), which owns the whole flow: owner-project
+# prompt, SA + role grants, impersonation, token.
 cmd_gcp_auth() {
     (( ${#COMMAND_ARGS[@]} == 0 )) \
         || abort "qs gcp-auth doesn't accept '--' args"
     (( ${#GCP_TARGET_PROJECTS[@]} > 0 )) \
         || abort "Specify at least one project to grant access on: qs gcp-auth $SANDBOX_NAME PROJECT [PROJECT ...]"
-    run_auth_provider gcp provision "${GCP_TARGET_PROJECTS[@]}" || exit $?
+    local args=(--provider gcp) project
+    for project in "${GCP_TARGET_PROJECTS[@]}"; do args+=(--project "$project"); done
+    run_credentials provision "${args[@]}" || exit $?
 }
 
 # Refresh the sandbox's GCP access token (impersonated tokens expire in ~1h)
@@ -1458,7 +1430,7 @@ cmd_gcp_auth() {
 cmd_gcp_token() {
     (( ${#COMMAND_ARGS[@]} == 0 )) \
         || abort "qs gcp-token doesn't accept '--' args"
-    run_auth_provider gcp mint || exit $?
+    run_credentials mint --provider gcp || exit $?
 }
 
 # Provision per-sandbox app-secret access via 1Password — a thin dispatcher
@@ -1470,7 +1442,7 @@ cmd_op_auth() {
         || abort "qs op-auth doesn't accept '--' args"
     local args=(--provider op)
     [[ "$OP_WRITE" == "true" ]] && args+=(--write)
-    run_swift_providers provision "${args[@]}" || exit $?
+    run_credentials provision "${args[@]}" || exit $?
 }
 
 # Turn Docker on (or refresh it) for a sandbox, letting agents run
@@ -1652,8 +1624,8 @@ cmd_launch() {
         abort "Passwordless sudo to $QUICKSAND_USER not configured. Run: qs build $SANDBOX_NAME --rebuild"
     fi
 
-    # Hand the session fresh credentials from any provisioned auth providers
-    # in libexec/ (best-effort; each provider self-gates on its own state).
+    # Hand the session fresh credentials from any provisioned providers
+    # (best-effort; each provider self-gates on its own state).
     run_all_auth_providers refresh
 
     # Probed here (not in build_session_command) so the assembly stays pure.

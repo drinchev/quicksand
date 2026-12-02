@@ -59,7 +59,7 @@ public struct ProviderError: Error, Equatable, Sendable {
     public init(_ message: String) { self.message = message }
 }
 
-/// A credential integration (GitHub, 1Password, …): setup behind a `qs` command, a
+/// A credential integration (Google Cloud, GitHub, 1Password): setup behind a `qs` command, a
 /// refresh before every session and on `qs-auth-refresh`, and cleanup at
 /// uninstall. Each owns its own files under the context's directories and
 /// gates itself on them: an unprovisioned sandbox makes refresh and cleanup
@@ -71,10 +71,9 @@ public protocol CredentialProvider: Sendable {
     func cleanup(_ ctx: ProviderContext) -> ProviderOutcome
 }
 
-/// The providers implemented in Swift. The rest are still
-/// `libexec/qs-auth-*` scripts.
+/// Every credential provider (refresh and cleanup run them in name order).
 public enum CredentialProviders {
-    public static let all: [CredentialProvider] = [GitHubProvider(), OnePasswordProvider()]
+    public static let all: [CredentialProvider] = [GoogleCloudProvider(), GitHubProvider(), OnePasswordProvider()]
 }
 
 /// Files providers stage into the workspace's private area.

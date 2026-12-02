@@ -152,15 +152,7 @@ public struct OnePasswordProvider: CredentialProvider {
     }
 
     /// op's first three stderr lines on one line, at most 300 bytes.
-    static func summary(of stderr: Data) -> String {
-        let lines = String(decoding: stderr, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-        var text = lines.prefix(3).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
-        while text.contains("  ") { text = text.replacingOccurrences(of: "  ", with: " ") }
-        var bytes = Data(text.utf8.prefix(300))
-        for _ in 0..<3 where String(data: bytes, encoding: .utf8) == nil && !bytes.isEmpty { bytes.removeLast() }
-        text = String(decoding: bytes, as: UTF8.self)
-        return text.trimmingCharacters(in: .whitespaces)
-    }
+    static func summary(of stderr: Data) -> String { CommandResult(status: 0, stderr: stderr).stderrSummary }
 
     // MARK: - cleanup
 

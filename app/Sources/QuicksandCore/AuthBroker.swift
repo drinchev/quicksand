@@ -5,9 +5,8 @@ import os
 /// Credential refresh for sandboxes (the `qs-auth-refresh` client), inside
 /// the app.
 ///
-/// `qs shell` / `qs claude` run the auth providers (`CredentialProviders` in
-/// Swift, and the libexec/qs-auth-* scripts not yet moved) on the
-/// host just before entering a sandbox: the ~1 h GCP token is re-minted, the
+/// `qs shell` / `qs claude` run the credential providers
+/// (`CredentialProviders`) on the host just before entering a sandbox: the ~1 h GCP token is re-minted, the
 /// 1Password token is read from the host's own 1Password. A session that
 /// doesn't start from qs (an SSH login) or outlives its token has no such
 /// moment; this broker is that moment, on demand. It runs in the host user's
@@ -31,16 +30,12 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
     static let maxReplyLineBytes = 500
 
     private let paths: QuicksandPaths
-    /// Where the providers are: the app's own copy (Contents/Resources/
-    /// quicksand/libexec), nil when it can't be found.
-    private let libexec: URL?
-    /// The PATH providers run with (where `op` and `gcloud` are).
+    /// The PATH providers run their tools with (where `op` and `gcloud` are).
     private let hostPath: @Sendable () -> String
     private let providerTimeout: TimeInterval
-    /// Providers implemented in Swift, run in-process; the rest are the
-    /// libexec/qs-auth-* scripts.
-    private let swiftProviders: [CredentialProvider]
-    /// The runner Swift providers drive their tools with, for a PATH.
+    /// Run in name order, in-process.
+    private let providers: [CredentialProvider]
+    /// The runner providers drive their tools with, for a PATH.
     private let makeRunner: @Sendable (String) -> CommandRunner
     private let ownerUID: uid_t
     private let log = Logger(subsystem: "com.quicksand", category: "auth")
@@ -51,15 +46,13 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
     private var inFlight: [String: DispatchGroup] = [:]
 
     public init(paths: QuicksandPaths,
-                libexec: URL? = HostEnvironment.quicksandDir()?.appendingPathComponent("libexec"),
                 hostPath: @escaping @Sendable () -> String = { HostEnvironment.cachedLoginShellPath },
                 providerTimeout: TimeInterval = defaultProviderTimeout,
-                swiftProviders: [CredentialProvider] = CredentialProviders.all,
+                providers: [CredentialProvider] = CredentialProviders.all,
                 runner: (@Sendable (String) -> CommandRunner)? = nil,
                 ownerUID: uid_t = getuid()) {
         self.paths = paths
-        self.libexec = libexec
-        self.swiftProviders = swiftProviders
+        self.providers = providers.sorted { $0.name < $1.name }
         self.makeRunner = runner ?? { HostCommandRunner(path: $0) }
         self.hostPath = hostPath
         self.providerTimeout = providerTimeout
@@ -102,43 +95,16 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
             mine.leave()
         }
 
-        guard let libexec, LegacyCLI.isDirectory(libexec.path) else {
-            log.error("provider directory missing: \(self.libexec?.path ?? "none", privacy: .public)")
-            client.write(Self.replyLine("quicksand's auth providers were not found in Quicksand.app — reinstall it on the host (app/scripts/install.sh)"))
-            record(sandbox, verb: request, result: "error", fields: [("reason", "provider directory missing")], started)
-            return 1 << 8
-        }
-
-        // Scripts and Swift providers together, in name order.
-        enum Provider { case script(URL), swift(CredentialProvider) }
-        let scripts = Self.providers(in: libexec).map { url in
-            (String(url.lastPathComponent.dropFirst("qs-auth-".count)), Provider.script(url))
-        }
-        let all = (scripts + swiftProviders.map { ($0.name, Provider.swift($0)) }).sorted { $0.0 < $1.0 }
-
         var outcomes: [String] = []
-        for (name, provider) in all {
-            let lines: [Data]
-            let outcome: String
-            switch provider {
-            case .script(let url):
-                let run = runProvider(url, sandbox: sandbox)
-                lines = run.output.split(separator: UInt8(ascii: "\n")).map { Data($0) }
-                switch run.outcome {
-                case .exited(0): outcome = "ok"
-                case .exited(let code): outcome = "exit \(code)"
-                case .timedOut: outcome = "timeout"
-                case .notStarted: outcome = "error"
-                }
-            case .swift(let p):
-                let said = Collected()
-                let ctx = ProviderContext(sandbox: sandbox, privateDir: paths.privateDir(sandbox),
-                                          installDir: paths.installDir, runner: makeRunner(hostPath()),
-                                          deadline: Date().addingTimeInterval(providerTimeout),
-                                          emit: { said.add($0.rendered) })
-                outcome = p.refresh(ctx) == .timedOut ? "timeout" : "ok"
-                lines = said.all.map { Data($0.utf8) }
-            }
+        for p in providers {
+            let name = p.name
+            let said = Collected()
+            let ctx = ProviderContext(sandbox: sandbox, privateDir: paths.privateDir(sandbox),
+                                      installDir: paths.installDir, runner: makeRunner(hostPath()),
+                                      deadline: Date().addingTimeInterval(providerTimeout),
+                                      emit: { said.add($0.rendered) })
+            let outcome = p.refresh(ctx) == .timedOut ? "timeout" : "ok"
+            let lines = said.all.map { Data($0.utf8) }
             for line in lines where !line.isEmpty {
                 log.info("\(sandbox, privacy: .public) \(name, privacy: .public): \(String(decoding: line, as: UTF8.self), privacy: .public)")
                 client.write(Self.replyLine(line))
@@ -157,57 +123,12 @@ public final class AuthBroker: InProcessBroker, @unchecked Sendable {
         return ok ? 0 : 1 << 8
     }
 
-    // MARK: - Providers
-
-    /// The executable `qs-auth-*` files in `dir`, in name order.
-    static func providers(in dir: URL) -> [URL] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        return names.filter { $0.hasPrefix("qs-auth-") }.sorted()
-            .map { dir.appendingPathComponent($0) }
-            .filter { LegacyCLI.isRegularFile($0.path) && access($0.path, X_OK) == 0 }
-    }
+    // MARK: - Waiting
 
     enum Outcome: Equatable {
         case exited(Int32)
         case timedOut
         case notStarted
-    }
-
-    /// Run one provider's `refresh` with the environment contract qs gives
-    /// it (run_auth_provider in qs.bash), in a process group of its own so a
-    /// deadline stops everything it started. Its output goes to a file, not
-    /// the socket: a child that outlives its deadline must not hold the
-    /// client's connection open.
-    func runProvider(_ script: URL, sandbox: String) -> (output: Data, outcome: Outcome) {
-        let outPath = FileManager.default.temporaryDirectory
-            .appendingPathComponent("qs-auth-\(UUID().uuidString)").path
-        let outFD = open(outPath, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard outFD >= 0 else { return (Data(), .notStarted) }
-        unlink(outPath)
-        defer { close(outFD) }
-
-        var env = BrokerLauncher.environment()
-        env["PATH"] = hostPath()
-        env["QS_SANDBOX_NAME"] = sandbox
-        env["QS_PRIVATE_DIR"] = paths.privateDir(sandbox).path
-        env["QS_INSTALL_DIR"] = paths.installDir.path
-        env["QS_VERBOSE"] = "0"
-
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, outFD, 1)
-        posix_spawn_file_actions_adddup2(&actions, outFD, 2)
-        guard let pid = BrokerLauncher.spawn(script.path, [script.path, "refresh"], env: env,
-                                             actions: &actions, ownGroup: true)
-        else { return (Data(), .notStarted) }
-
-        let outcome = Self.wait(pid, timeout: providerTimeout)
-        var output = Data(count: Self.maxOutputBytes)
-        let n = output.withUnsafeMutableBytes { pread(outFD, $0.baseAddress, Self.maxOutputBytes, 0) }
-        output.count = max(0, n)
-        return (output, outcome)
     }
 
     /// Wait for `pid` until `timeout`; past it, stop its whole process group

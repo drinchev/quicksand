@@ -260,6 +260,14 @@ and set IAM policy on the SA itself (to grant token-creator). `qs uninstall`
 removes the IAM bindings and deletes the service account (which drops the
 token-creator binding with it).
 
+**The host decides which account to impersonate.** It reads the account from
+its own record (`~/.config/quicksand/gcp-NAME.account`), never from the
+workspace, and only if it is that sandbox's own `qs-NAME@…` account — the
+sandbox can write `_quicksand/`, and your identity may be able to impersonate
+far more than one sandbox should get. Sandboxes set up by an older `qs` keep
+working from the role record; one without any host record gets a warning to
+re-run `qs gcp-auth`.
+
 ## App secrets via 1Password (`op`)
 
 Deploy keys, the `gh` token and the GCP token cover *infrastructure* access, but
@@ -488,8 +496,8 @@ environment variable, so shells already running keep the old value — new
 shells get the new one.
 
 The app runs the same providers with the same `refresh` a launch runs, as
-you: GitHub (nothing to refresh) and 1Password in Swift inside the app,
-Google Cloud from the `libexec/qs-auth-gcp` script it ships:
+you, in Swift inside the app (Google Cloud, GitHub — nothing to refresh —
+and 1Password):
 
 - **The sandbox can ask for exactly one thing.** The request is the single
   word `refresh`; nothing the sandbox sends reaches a command line, and which
@@ -722,7 +730,7 @@ existing sandboxes automatically on next entry.
 | Cloned repos | `/Users/Shared/qs-NAME/repos/<repo>` (linked at `~/<repo>`) |
 | Deploy keys | `/Users/Shared/qs-NAME/_quicksand/.ssh/` |
 | gh tokens | `/Users/Shared/qs-NAME/_quicksand/gh-token-<repo>` |
-| GCP access token & SA ref | `/Users/Shared/qs-NAME/_quicksand/gcp-token`, `gcp-sa` |
+| GCP access token, SA & default project (for the sandbox) | `/Users/Shared/qs-NAME/_quicksand/gcp-token`, `gcp-sa`, `gcp-project` |
 | Sudoers | `/etc/sudoers.d/50-nopasswd-for-qs-NAME` |
 | Sandbox profile | `/var/quicksand/sandbox-qs-NAME.sb` |
 | SSH wrapper & authorized keys (`qs ssh-auth`) | `/var/quicksand/ssh-qs-NAME/` |
@@ -730,7 +738,7 @@ existing sandboxes automatically on next entry.
 | sshd default rule for all sandboxes | `/etc/ssh/sshd_config.d/020-quicksand-default.conf` |
 | Broker sockets (Quicksand.app, all sandboxes) | `/Users/Shared/quicksand/docker.sock`, `auth.sock`, `say.sock` |
 | Docker on for a sandbox (`qs docker`) | `~/.config/quicksand/docker-NAME` (empty) |
-| Install marker, clone & GCP manifests | `~/.config/quicksand/` |
+| Install marker, clone & GCP manifests (`gcp-NAME`, `gcp-NAME.account`) | `~/.config/quicksand/` |
 | Broker event log (one JSON line per request, all sandboxes; written by Quicksand.app) | `~/.config/quicksand/events.jsonl` |
 
 Sandbox names: up to 16 characters, `[A-Za-z0-9_-]+`.

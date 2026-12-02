@@ -30,7 +30,7 @@ cp "$BIN_DIR/qs" "$OUT/Contents/MacOS/qs"
 RES="$OUT/Contents/Resources/quicksand"
 mkdir -p "$RES"
 cp "$REPO_DIR/qs.bash" "$RES/qs.bash"
-for dir in profile.d logout.d config libexec; do
+for dir in profile.d logout.d config; do
     cp -R "$REPO_DIR/$dir" "$RES/$dir"
 done
 cat > "$OUT/Contents/Info.plist" <<PLIST

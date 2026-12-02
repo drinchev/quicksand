@@ -300,9 +300,9 @@ sets; a Swift test runs it on a table of command lines and requires the same
 result as `QsCLI.parse`, and bats compares the error messages end to end.
 
 Credential providers are moving to Swift one at a time, as
-`CredentialProvider`s in `QuicksandCore`: 1Password first
-(`OnePasswordProvider`), then GitHub, then Google Cloud. A provider drives
-its host tool (`op`, …) through a `CommandRunner` — the real one runs each
+`CredentialProvider`s in `QuicksandCore`: 1Password
+(`OnePasswordProvider`) and GitHub (`GitHubProvider`) so far, Google Cloud
+next. A provider drives its host tool (`op`, `gh`, …) through a `CommandRunner` — the real one runs each
 call in a process group of its own with a deadline; tests use a fake — and
 the same code serves every caller: the credentials broker calls it
 directly, and qs.bash reaches it through the qs command's hidden
@@ -310,9 +310,12 @@ directly, and qs.bash reaches it through the qs command's hidden
 `QS_SWIFT_BIN`, its own path, when it hands a command to qs.bash). Run from
 the qs command, providers keep your shell's environment (so `op` keeps its
 session variables); from the app they get a clean one with your login
-shell's PATH. Their files on disk are unchanged.
+shell's PATH. Their files on disk are unchanged. Questions at the terminal
+(GitHub's pasted token) go through a `SecretPrompt`: the real one reads
+stdin with echo off and puts the terminal back even on Ctrl-C, and asks
+nothing when stdin isn't a terminal.
 
-Next: GitHub and Google Cloud, then commands move over one by one (`docker`,
+Next: Google Cloud, then commands move over one by one (`docker`,
 `clone`/`memory`/`ssh-auth`, `uninstall`, `build`, `shell`/`claude`), and
 finally `qs.bash` goes away.
 

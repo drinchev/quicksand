@@ -488,8 +488,8 @@ environment variable, so shells already running keep the old value — new
 shells get the new one.
 
 The app runs the same providers with the same `refresh` a launch runs, as
-you: 1Password's in Swift inside the app, GitHub and Google Cloud from the
-`libexec/qs-auth-*` scripts it ships:
+you: GitHub (nothing to refresh) and 1Password in Swift inside the app,
+Google Cloud from the `libexec/qs-auth-gcp` script it ships:
 
 - **The sandbox can ask for exactly one thing.** The request is the single
   word `refresh`; nothing the sandbox sends reaches a command line, and which

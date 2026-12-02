@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// One line a credential provider has for the person: printed by `qs`
@@ -58,7 +59,7 @@ public struct ProviderError: Error, Equatable, Sendable {
     public init(_ message: String) { self.message = message }
 }
 
-/// A credential integration (1Password, …): setup behind a `qs` command, a
+/// A credential integration (GitHub, 1Password, …): setup behind a `qs` command, a
 /// refresh before every session and on `qs-auth-refresh`, and cleanup at
 /// uninstall. Each owns its own files under the context's directories and
 /// gates itself on them: an unprovisioned sandbox makes refresh and cleanup
@@ -73,5 +74,20 @@ public protocol CredentialProvider: Sendable {
 /// The providers implemented in Swift. The rest are still
 /// `libexec/qs-auth-*` scripts.
 public enum CredentialProviders {
-    public static let all: [CredentialProvider] = [OnePasswordProvider()]
+    public static let all: [CredentialProvider] = [GitHubProvider(), OnePasswordProvider()]
+}
+
+/// Files providers stage into the workspace's private area.
+enum CredentialFiles {
+    /// Write `text` to `url` readable by its owner only, whatever the umask,
+    /// never through a symlink planted at `url`.
+    static func writePrivate(_ text: String, to url: URL) throws {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard fchmod(fd, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let data = Data(text.utf8)
+        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        guard written == data.count else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
 }

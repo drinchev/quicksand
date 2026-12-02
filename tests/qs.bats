@@ -656,7 +656,8 @@ qs_run() {
 
 
 ###############################################################################
-# gh auth provider (libexec/qs-auth-gh) and repo-ref parsing
+# GitHub — repo-ref parsing here; the token flow is the Swift GitHubProvider
+# (tested there), reached through the qs command's hidden `_credentials`
 ###############################################################################
 
 @test "parse_args resolves gh-auth and its optional repo arg" {
@@ -691,36 +692,6 @@ qs_run() {
     [ "$status" -ne 0 ]
 }
 
-# Run a bash snippet with the gh provider sourced under the standard env
-# contract (its main is guarded against sourcing, mirroring qs itself).
-gh_run() {
-    run bash -c "export QS_SANDBOX_NAME=demo \
-            QS_PRIVATE_DIR=\"\$BATS_TEST_TMPDIR/priv\"
-        source \"\$REPO_COPY/libexec/qs-auth-gh\"; $1"
-}
-
-# Execute the provider the way qs's run_auth_provider does: verb as argv,
-# context via QS_* env, stubs first on PATH. The sandbox name is fixed to
-# 'demo' (never inherited — the suite may itself run inside a sandbox that
-# exports QS_SANDBOX_NAME); override the private dir per-test via GH_PRIV.
-gh_exec() {
-    run env PATH="$STUBS:$PATH" \
-        QS_SANDBOX_NAME=demo \
-        QS_PRIVATE_DIR="${GH_PRIV:-$BATS_TEST_TMPDIR/priv}" \
-        "$REPO_COPY/libexec/qs-auth-gh" "$@"
-}
-
-@test "url_encode percent-encodes reserved characters" {
-    gh_run 'url_encode "qs:demo:my repo"'
-    [[ "$output" == "qs%3Ademo%3Amy%20repo" ]]
-}
-
-@test "qs-auth-gh rejects unknown verbs" {
-    gh_exec frobnicate
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"usage: qs-auth-gh"* ]]
-}
-
 @test "detect_single_github_clone picks the lone GitHub clone" {
     export MANIFEST="$BATS_TEST_TMPDIR/manifest"
     printf 'proj\tme/proj\t\n' > "$MANIFEST"
@@ -744,18 +715,6 @@ gh_exec() {
     [ "$status" -ne 0 ]
 }
 
-@test "qs-auth-gh provision is a no-op on non-interactive stdin" {
-    gh_exec provision owner repo
-    [ "$status" -eq 0 ]
-    [ ! -e "$BATS_TEST_TMPDIR/priv/gh-token-repo" ]
-}
-
-@test "qs-auth-gh provision requires OWNER and REPO" {
-    gh_exec provision owner
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"provision needs OWNER REPO"* ]]
-}
-
 @test "cmd_gh_auth requires a repo when none can be detected" {
     qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO=""; SANDBOX_NAME=demo
             QS_CLONES_MANIFEST="$BATS_TEST_TMPDIR/none"
@@ -764,7 +723,8 @@ gh_exec() {
     [[ "$output" == *"Specify which repo"* ]]
 }
 
-@test "cmd_gh_auth dispatches the detected repo to the gh provider" {
+@test "cmd_gh_auth hands the detected repo to the Swift GitHub provider" {
+    swift_stub
     export MANIFEST="$BATS_TEST_TMPDIR/manifest"
     printf 'proj\tme/proj\t\n' > "$MANIFEST"
     qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO=""; SANDBOX_NAME=demo
@@ -772,14 +732,45 @@ gh_exec() {
             QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
             cmd_gh_auth'
     [ "$status" -eq 0 ]
+    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider gh --owner me --repo proj --token-name proj --sandbox demo --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
 }
 
-@test "qs-auth-gh cleanup reminds about saved tokens that can't be API-revoked" {
+@test "cmd_gh_auth passes a given OWNER/REPO URL through" {
+    swift_stub
+    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO="https://github.com/octo/Hi.git"; SANDBOX_NAME=demo
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_gh_auth'
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$STUB_LOG")" == "_credentials provision --provider gh --owner octo --repo Hi --token-name Hi "* ]]
+}
+
+@test "cmd_gh_auth fails when the Swift provider does" {
+    make_stub qs-swift 'echo "ERROR: Invalid GitHub owner" >&2; exit 1'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
+    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO="octo/Hi"; SANDBOX_NAME=demo
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_gh_auth'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Invalid GitHub owner"* ]]
+}
+
+@test "the Swift qs asks nothing and saves nothing for gh without a terminal" {
+    need_qs_swift
+    run "$QS_SWIFT_BUILT" _credentials provision --provider gh --owner octo --repo Hi \
+        --sandbox demo --private-dir "$BATS_TEST_TMPDIR/priv" --install-dir "$BATS_TEST_TMPDIR" < /dev/null
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -e "$BATS_TEST_TMPDIR/priv/gh-token-Hi" ]
+}
+
+@test "the Swift qs reminds about staged gh tokens at cleanup" {
+    need_qs_swift
     mkdir -p "$BATS_TEST_TMPDIR/priv"
     touch "$BATS_TEST_TMPDIR/priv/gh-token-repo"
-    gh_exec cleanup
+    run "$QS_SWIFT_BUILT" _credentials cleanup \
+        --sandbox demo --private-dir "$BATS_TEST_TMPDIR/priv" --install-dir "$BATS_TEST_TMPDIR"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"can't be revoked via API"* ]]
+    [[ "$output" == *"saved for 'repo'; it can't be revoked via API"* ]]
 }
 
 
@@ -1099,7 +1090,7 @@ swift_stub() {
     [ "$(tail -n 1 "$STUB_LOG")" == "_credentials refresh --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
 }
 
-@test "qs.bash run directly says 1Password needs the qs command" {
+@test "qs.bash run directly says GitHub and 1Password need the qs command" {
     unset QS_SWIFT_BIN
     qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
             QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"

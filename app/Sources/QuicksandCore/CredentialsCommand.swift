@@ -6,16 +6,18 @@ import Foundation
 ///
 ///   qs _credentials refresh|cleanup --sandbox NAME --private-dir DIR --install-dir DIR
 ///   qs _credentials provision --provider op [--write] --sandbox NAME --private-dir DIR --install-dir DIR
+///   qs _credentials provision --provider gh --owner OWNER --repo REPO [--token-name NAME] --sandbox …
 ///
 /// refresh and cleanup run every Swift provider and are best-effort (exit 0;
 /// problems are warnings). provision exits 1 with "ERROR: …" when it can't
 /// finish, like qs.bash's abort.
 public enum CredentialsCommand {
     public static let name = "_credentials"
-    static let usage = "usage: qs _credentials {refresh|cleanup|provision --provider op [--write]} --sandbox NAME --private-dir DIR --install-dir DIR"
+    static let usage = "usage: qs _credentials {refresh|cleanup|provision --provider op [--write]|provision --provider gh --owner OWNER --repo REPO [--token-name NAME]} --sandbox NAME --private-dir DIR --install-dir DIR"
 
     public static func run(_ arguments: [String], runner: CommandRunner,
                            providers: [CredentialProvider] = CredentialProviders.all,
+                           prompt: SecretPrompt = TerminalSecretPrompt(),
                            timeout: TimeInterval? = nil,
                            out: @escaping @Sendable (String) -> Void,
                            err: @escaping @Sendable (String) -> Void) -> Int32 {
@@ -24,15 +26,19 @@ public enum CredentialsCommand {
             err("ERROR: \(usage)"); return 2
         }
         var sandbox = "", privateDir = "", installDir = "", provider = "", write = false
+        var owner = "", repo = "", tokenName = ""
         while let flag = rest.popFirst() {
             switch flag {
             case "--write": write = true
-            case "--sandbox", "--private-dir", "--install-dir", "--provider":
+            case "--sandbox", "--private-dir", "--install-dir", "--provider", "--owner", "--repo", "--token-name":
                 guard let value = rest.popFirst() else { err("ERROR: \(usage)"); return 2 }
                 switch flag {
                 case "--sandbox": sandbox = value
                 case "--private-dir": privateDir = value
                 case "--install-dir": installDir = value
+                case "--owner": owner = value
+                case "--repo": repo = value
+                case "--token-name": tokenName = value
                 default: provider = value
                 }
             default:
@@ -53,9 +59,17 @@ public enum CredentialsCommand {
         }
 
         if verb == "provision" {
-            guard provider == "op" else { err("ERROR: provision: unknown provider '\(provider)' (only op is in Swift)"); return 2 }
             do {
-                try OnePasswordProvider().provision(context(), write: write)
+                switch provider {
+                case "op":
+                    try OnePasswordProvider().provision(context(), write: write)
+                case "gh":
+                    guard !owner.isEmpty, !repo.isEmpty else { err("ERROR: \(usage)"); return 2 }
+                    try GitHubProvider().provision(context(), owner: owner, repo: repo,
+                                                   tokenName: tokenName.isEmpty ? repo : tokenName, prompt: prompt)
+                default:
+                    err("ERROR: provision: unknown provider '\(provider)'"); return 2
+                }
                 return 0
             } catch let e as ProviderError {
                 err("ERROR: \(e.message)"); return 1

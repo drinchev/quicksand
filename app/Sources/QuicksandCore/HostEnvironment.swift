@@ -69,11 +69,4 @@ public enum HostEnvironment {
         let path = String(text[start.upperBound..<end.lowerBound])
         return path.isEmpty ? nil : path
     }
-
-    /// The bash `qs` scripts' directory the app ships (Contents/Resources/
-    /// quicksand), or a checkout above a `swift build` binary: where
-    /// `libexec/` and `config/` are.
-    public static func quicksandDir(executable: URL? = LegacyCLI.currentExecutable()) -> URL? {
-        LegacyCLI.locateScript(environment: [:], executable: executable)?.deletingLastPathComponent()
-    }
 }

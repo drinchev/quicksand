@@ -1,24 +1,31 @@
 import Darwin
 import Foundation
 
-/// Asks the person at the terminal for a secret (a pasted token). Swapped
-/// for a fake in tests.
-public protocol SecretPrompt: Sendable {
+/// Asks the person at the terminal: a question (which project?) or a secret
+/// (a pasted token). Swapped for a fake in tests.
+public protocol TerminalPrompt: Sendable {
     /// False when stdin isn't a terminal (a piped `qs clone`): providers
     /// skip their questions rather than hang.
     var isInteractive: Bool { get }
+    /// Show `prompt` and read one line, echoed as typed; nil at end of input.
+    func readLine(_ prompt: String) -> String?
     /// Show `prompt`, read one line without echoing it, and return it; nil
     /// at end of input.
     func readSecret(_ prompt: String) -> String?
 }
 
-/// The real prompt, like bash's `read -rs -p`: the prompt goes to stderr,
-/// echo is off while the line is typed, and the terminal is put back
-/// however the read ends — Ctrl-C included.
-public struct TerminalSecretPrompt: SecretPrompt {
+/// The real prompt, like bash's `read -r -p` and `read -rs -p`: the prompt
+/// goes to stderr; for a secret, echo is off while the line is typed and the
+/// terminal is put back however the read ends — Ctrl-C included.
+public struct HostTerminalPrompt: TerminalPrompt {
     public init() {}
 
     public var isInteractive: Bool { isatty(0) == 1 }
+
+    public func readLine(_ prompt: String) -> String? {
+        FileHandle.standardError.write(Data(prompt.utf8))
+        return Self.readLineFromStdin()
+    }
 
     public func readSecret(_ prompt: String) -> String? {
         FileHandle.standardError.write(Data(prompt.utf8))
@@ -27,6 +34,12 @@ public struct TerminalSecretPrompt: SecretPrompt {
             if restore { EchoGuard.restore() }
             FileHandle.standardError.write(Data("\n".utf8))
         }
+        return Self.readLineFromStdin()
+    }
+
+    /// One line from fd 0, byte by byte (nothing read past the newline),
+    /// without the newline; nil at end of input with nothing read.
+    static func readLineFromStdin() -> String? {
         var line = Data()
         var byte: UInt8 = 0
         while true {

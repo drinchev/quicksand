@@ -68,7 +68,7 @@ public struct GitHubProvider: CredentialProvider {
     /// a piped `qs clone` must not hang. A token that doesn't work is
     /// reported and not saved; that isn't an error.
     public func provision(_ ctx: ProviderContext, owner: String, repo: String, tokenName: String,
-                          prompt: SecretPrompt) throws {
+                          prompt: TerminalPrompt) throws {
         for (what, value) in [("owner", owner), ("repo", repo), ("token name", tokenName)] where !Self.isPlainName(value) {
             throw ProviderError("Invalid GitHub \(what) '\(value)'.")
         }

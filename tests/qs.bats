@@ -32,13 +32,10 @@ setup() {
     cp -R "$BATS_TEST_DIRNAME/../profile.d" "$REPO_COPY/profile.d"
     cp -R "$BATS_TEST_DIRNAME/../logout.d" "$REPO_COPY/logout.d"
     cp -R "$BATS_TEST_DIRNAME/../config" "$REPO_COPY/config"
-    cp -R "$BATS_TEST_DIRNAME/../libexec" "$REPO_COPY/libexec"
     QS="$REPO_COPY/qs.bash"
     STUBS="$BATS_TEST_TMPDIR/stubs"
     STUB_LOG="$BATS_TEST_TMPDIR/stub.log"
     mkdir -p "$STUBS"
-    # REPO_COPY is exported so provider-test helpers can exec/source
-    # "$REPO_COPY/libexec/qs-auth-*" from `run bash -c` subshells.
     export QS REPO_COPY STUBS STUB_LOG
 }
 
@@ -775,29 +772,9 @@ qs_run() {
 
 
 ###############################################################################
-# GCP auth provider (libexec/qs-auth-gcp; gcloud stubbed)
+# Google Cloud — argument parsing here; the provider is Swift
+# (GoogleCloudProvider, tested there), reached through `_credentials`.
 ###############################################################################
-
-# Run a bash snippet with the gcp provider sourced under the standard env
-# contract (its main is guarded against sourcing, mirroring qs itself).
-gcp_run() {
-    run bash -c "export QS_SANDBOX_NAME=work \
-            QS_PRIVATE_DIR=\"\$BATS_TEST_TMPDIR/priv\" \
-            QS_INSTALL_DIR=\"\$BATS_TEST_TMPDIR\"
-        source \"\$REPO_COPY/libexec/qs-auth-gcp\"; $1"
-}
-
-# Execute the provider the way qs's run_auth_provider does: verb as argv,
-# context via QS_* env, stubs first on PATH. The sandbox name is fixed to
-# 'work' (never inherited — the suite may itself run inside a sandbox that
-# exports QS_SANDBOX_NAME); override the private dir per-test via GCP_PRIV.
-gcp_exec() {
-    run env PATH="$STUBS:$PATH" \
-        QS_SANDBOX_NAME=work \
-        QS_PRIVATE_DIR="${GCP_PRIV:-$BATS_TEST_TMPDIR/priv}" \
-        QS_INSTALL_DIR="$BATS_TEST_TMPDIR" \
-        "$REPO_COPY/libexec/qs-auth-gcp" "$@"
-}
 
 @test "parse_args resolves gcp-auth and its target project arg" {
     qs_run 'parse_args gcp-auth work metadata-dev-4d18
@@ -826,213 +803,6 @@ gcp_exec() {
     [[ "$output" == "gcp-token" ]]
 }
 
-@test "qs-auth-gcp rejects unknown verbs" {
-    gcp_exec frobnicate
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"usage: qs-auth-gcp"* ]]
-}
-
-@test "gcp_sa_id_from_name lowercases and maps underscores" {
-    gcp_run 'gcp_sa_id_from_name "My_Work"; echo "$GCP_SA_ID"'
-    [ "$status" -eq 0 ]
-    [ "$output" == "qs-my-work" ]
-}
-
-@test "gcp_sa_id_from_name rejects names too short to be valid" {
-    gcp_run 'gcp_sa_id_from_name "ab"'
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"valid GCP service-account id"* ]]
-}
-
-# A gcloud stub covering the whole provisioning flow: SA absent → created,
-# role + token-creator bindings succeed, active account resolves, token mints.
-gcloud_provision_stub() {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        case "$1 $2 $3" in
-            "iam service-accounts describe") exit 1 ;;             # not yet present
-        esac
-        case "$1 $2" in
-            "auth list") echo "ivan@example.com" ;;
-            "auth print-access-token") echo "ya29.fake-token" ;;
-        esac
-        exit 0'
-}
-
-@test "gcp_sa_setup creates the SA, grants roles + token-creator, writes token/sa/project/manifest" {
-    gcloud_provision_stub
-    export PRIV="$BATS_TEST_TMPDIR/priv"
-    export MANIFEST="$BATS_TEST_TMPDIR/gcp-manifest"
-    gcp_run 'PATH="$STUBS:$PATH"
-            QS_GCP_MANIFEST="$MANIFEST"
-            QS_PRIVATE_DIR="$PRIV"
-            gcp_sa_setup ivan-drinchev work metadata-dev-4d18'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.fake-token" ]
-    local sa="qs-work@ivan-drinchev.iam.gserviceaccount.com"
-    [ "$(cat "$PRIV/gcp-sa")" == "$sa" ]
-    [ "$(cat "$PRIV/gcp-project")" == "metadata-dev-4d18" ]
-    grep -q "service-accounts create qs-work" "$STUB_LOG"
-    grep -q "service-accounts add-iam-policy-binding $sa .*serviceAccountTokenCreator" "$STUB_LOG"
-    grep -qF "$(printf '%s\t%s\t%s\t%s' ivan-drinchev "$sa" metadata-dev-4d18 roles/viewer)" "$MANIFEST"
-    grep -qF "roles/artifactregistry.reader" "$MANIFEST"
-}
-
-@test "gcp_sa_setup grants roles on every target project and pins the first" {
-    gcloud_provision_stub
-    export PRIV="$BATS_TEST_TMPDIR/priv"
-    export MANIFEST="$BATS_TEST_TMPDIR/gcp-manifest"
-    gcp_run 'PATH="$STUBS:$PATH"
-            QS_GCP_MANIFEST="$MANIFEST"
-            QS_PRIVATE_DIR="$PRIV"
-            gcp_sa_setup ivan-drinchev work metadata-dev-4d18 shared-packages-fad1'
-    [ "$status" -eq 0 ]
-    local sa="qs-work@ivan-drinchev.iam.gserviceaccount.com"
-    # First target becomes the sandbox default project.
-    [ "$(cat "$PRIV/gcp-project")" == "metadata-dev-4d18" ]
-    # The reader role is granted (and recorded) on BOTH projects.
-    grep -q "projects add-iam-policy-binding metadata-dev-4d18 .*--role=roles/artifactregistry.reader" "$STUB_LOG"
-    grep -q "projects add-iam-policy-binding shared-packages-fad1 .*--role=roles/artifactregistry.reader" "$STUB_LOG"
-    grep -qF "$(printf '%s\t%s\t%s\t%s' ivan-drinchev "$sa" shared-packages-fad1 roles/artifactregistry.reader)" "$MANIFEST"
-}
-
-@test "gcp_sa_setup honours a QS_GCP_ROLES override" {
-    gcloud_provision_stub
-    export PRIV="$BATS_TEST_TMPDIR/priv"
-    export MANIFEST="$BATS_TEST_TMPDIR/gcp-manifest"
-    gcp_run 'PATH="$STUBS:$PATH"
-            QS_GCP_MANIFEST="$MANIFEST" QS_PRIVATE_DIR="$PRIV"
-            QS_GCP_ROLES="roles/storage.admin"
-            gcp_sa_setup owner work target'
-    [ "$status" -eq 0 ]
-    grep -qF "roles/storage.admin" "$MANIFEST"
-    ! grep -qF "roles/viewer" "$MANIFEST"
-}
-
-@test "gcp_sa_setup reuses an existing service account" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        case "$1 $2 $3" in
-            "iam service-accounts describe") exit 0 ;;            # already present
-        esac
-        case "$1 $2" in
-            "auth list") echo "ivan@example.com" ;;
-            "auth print-access-token") echo "ya29.fake-token" ;;
-        esac
-        exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"
-    gcp_run 'PATH="$STUBS:$PATH"
-            QS_GCP_MANIFEST="$BATS_TEST_TMPDIR/gcp-manifest" QS_PRIVATE_DIR="$PRIV"
-            gcp_sa_setup owner work target'
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"already exists"* ]]
-    ! grep -q "service-accounts create" "$STUB_LOG"
-}
-
-@test "gcp_mint_token writes the impersonated token to the workspace" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        [[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.minted"
-        exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"
-    gcp_run 'PATH="$STUBS:$PATH"; QS_PRIVATE_DIR="$PRIV"
-            gcp_mint_token qs-work@owner.iam.gserviceaccount.com'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.minted" ]
-    grep -q "print-access-token --impersonate-service-account=qs-work@owner.iam.gserviceaccount.com" "$STUB_LOG"
-}
-
-@test "qs-auth-gcp mint requires a provisioned service account" {
-    make_stub gcloud 'exit 0'
-    GCP_PRIV="$BATS_TEST_TMPDIR/empty" gcp_exec mint
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"No GCP service account recorded"* ]]
-}
-
-@test "cmd_gcp_token dispatches through the provider with the env contract" {
-    make_stub gcloud '[[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.dispatched"; exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"; mkdir -p "$PRIV"
-    printf 'qs-work@owner.iam.gserviceaccount.com\n' > "$PRIV/gcp-sa"
-    qs_run 'PATH="$STUBS:$PATH"; COMMAND_ARGS=(); SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$PRIV" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gcp_token'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.dispatched" ]
-}
-
-@test "qs-auth-gcp refresh is a no-op for a sandbox without GCP" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"; exit 0'
-    GCP_PRIV="$BATS_TEST_TMPDIR/empty" gcp_exec refresh
-    [ "$status" -eq 0 ]
-    [ ! -f "$STUB_LOG" ] || ! grep -q "print-access-token" "$STUB_LOG"
-}
-
-@test "qs-auth-gcp refresh mints when the token is missing" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        [[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.fresh"
-        exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"; mkdir -p "$PRIV"
-    printf 'qs-work@owner.iam.gserviceaccount.com\n' > "$PRIV/gcp-sa"
-    gcp_exec refresh
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.fresh" ]
-}
-
-@test "qs-auth-gcp refresh skips when the token is still fresh" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        [[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.new"
-        exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"; mkdir -p "$PRIV"
-    printf 'qs-work@owner.iam.gserviceaccount.com\n' > "$PRIV/gcp-sa"
-    printf 'ya29.existing\n' > "$PRIV/gcp-token"   # just written → young
-    gcp_exec refresh
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.existing" ]
-    [ ! -f "$STUB_LOG" ] || ! grep -q "print-access-token" "$STUB_LOG"
-}
-
-@test "qs-auth-gcp refresh re-mints when the token is stale" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
-        [[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.new"
-        exit 0'
-    export PRIV="$BATS_TEST_TMPDIR/priv"; mkdir -p "$PRIV"
-    printf 'qs-work@owner.iam.gserviceaccount.com\n' > "$PRIV/gcp-sa"
-    printf 'ya29.old\n' > "$PRIV/gcp-token"
-    touch -t 202001010000 "$PRIV/gcp-token"   # ancient → stale
-    gcp_exec refresh
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PRIV/gcp-token")" == "ya29.new" ]
-}
-
-@test "qs-auth-gcp cleanup removes each binding and deletes the SA once" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"; exit 0'
-    local sa="qs-work@owner.iam.gserviceaccount.com"
-    printf 'owner\t%s\ttarget\troles/viewer\n' "$sa" > "$BATS_TEST_TMPDIR/gcp-work"
-    printf 'owner\t%s\ttarget\troles/artifactregistry.reader\n' "$sa" >> "$BATS_TEST_TMPDIR/gcp-work"
-    gcp_exec cleanup
-    [ "$status" -eq 0 ]
-    grep -q "remove-iam-policy-binding target .*--role=roles/viewer" "$STUB_LOG"
-    grep -q "remove-iam-policy-binding target .*--role=roles/artifactregistry.reader" "$STUB_LOG"
-    [ "$(grep -c "service-accounts delete $sa" "$STUB_LOG")" -eq 1 ]
-    [ ! -f "$BATS_TEST_TMPDIR/gcp-work" ]
-}
-
-@test "uninstall's provider loop runs the gcp cleanup" {
-    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"; exit 0'
-    printf 'owner\tqs-work@owner.iam.gserviceaccount.com\ttarget\troles/viewer\n' \
-        > "$BATS_TEST_TMPDIR/gcp-work"
-    qs_run 'PATH="$STUBS:$PATH"; SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            run_all_auth_providers cleanup'
-    [ "$status" -eq 0 ]
-    grep -q "remove-iam-policy-binding target" "$STUB_LOG"
-    [ ! -f "$BATS_TEST_TMPDIR/gcp-work" ]
-}
-
-@test "qs-auth-gcp provision needs a terminal to confirm the owner project" {
-    make_stub gcloud 'exit 0'
-    gcp_exec provision someproj
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"interactive terminal"* ]]
-}
-
 @test "cmd_gcp_auth requires a target project" {
     qs_run 'COMMAND_ARGS=(); GCP_TARGET_PROJECTS=()
             SANDBOX_NAME=work; cmd_gcp_auth'
@@ -1040,10 +810,73 @@ gcloud_provision_stub() {
     [[ "$output" == *"Specify at least one project to grant access on"* ]]
 }
 
+@test "cmd_gcp_auth hands every target project to the Swift provider" {
+    swift_stub
+    qs_run 'COMMAND_ARGS=(); GCP_TARGET_PROJECTS=(metadata-dev-4d18 shared-packages-fad1); SANDBOX_NAME=work
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_gcp_auth'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider gcp --project metadata-dev-4d18 --project shared-packages-fad1 --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
+}
+
+@test "cmd_gcp_token hands minting to the Swift provider" {
+    swift_stub
+    qs_run 'COMMAND_ARGS=(); SANDBOX_NAME=work
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_gcp_token'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STUB_LOG")" == "_credentials mint --provider gcp --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
+}
+
+@test "cmd_gcp_token fails when the Swift provider does" {
+    make_stub qs-swift 'echo "ERROR: No GCP service account recorded" >&2; exit 1'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
+    qs_run 'COMMAND_ARGS=(); SANDBOX_NAME=work
+            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            cmd_gcp_token'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"No GCP service account recorded"* ]]
+}
+
+@test "the Swift qs refreshes a stale GCP token through a real gcloud stub" {
+    need_qs_swift
+    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
+        [[ "$1 $2" == "auth print-access-token" ]] && echo "ya29.fresh"; exit 0'
+    local sa="qs-work@owner-proj.iam.gserviceaccount.com"
+    printf 'owner-proj\t%s\n' "$sa" > "$BATS_TEST_TMPDIR/gcp-work.account"
+    mkdir -p "$BATS_TEST_TMPDIR/priv"
+    # What the sandbox wrote in its workspace doesn't pick the account.
+    printf 'prod-admin@victim-proj.iam.gserviceaccount.com\n' > "$BATS_TEST_TMPDIR/priv/gcp-sa"
+    printf 'ya29.old\n' > "$BATS_TEST_TMPDIR/priv/gcp-token"
+    touch -t 202001010000 "$BATS_TEST_TMPDIR/priv/gcp-token"
+    PATH="$STUBS:$PATH" run "$QS_SWIFT_BUILT" _credentials refresh --sandbox work \
+        --private-dir "$BATS_TEST_TMPDIR/priv" --install-dir "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STUB_LOG")" == "gcloud auth print-access-token --impersonate-service-account=$sa" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/priv/gcp-token")" == "ya29.fresh" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/priv/gcp-sa")" == "$sa" ]
+}
+
+@test "the Swift qs reverses every GCP grant at cleanup" {
+    need_qs_swift
+    make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"; exit 0'
+    local sa="qs-work@owner-proj.iam.gserviceaccount.com"
+    printf 'owner-proj\t%s\ttarget\troles/viewer\n' "$sa" > "$BATS_TEST_TMPDIR/gcp-work"
+    printf 'owner-proj\t%s\ttarget\troles/artifactregistry.reader\n' "$sa" >> "$BATS_TEST_TMPDIR/gcp-work"
+    PATH="$STUBS:$PATH" run "$QS_SWIFT_BUILT" _credentials cleanup --sandbox work \
+        --private-dir "$BATS_TEST_TMPDIR/priv" --install-dir "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+    grep -q "remove-iam-policy-binding target .*--role=roles/viewer" "$STUB_LOG"
+    grep -q "remove-iam-policy-binding target .*--role=roles/artifactregistry.reader" "$STUB_LOG"
+    [ "$(grep -c "service-accounts delete $sa" "$STUB_LOG")" -eq 1 ]
+    [ ! -f "$BATS_TEST_TMPDIR/gcp-work" ]
+}
+
 
 ###############################################################################
 # 1Password — the provider is Swift (OnePasswordProvider, tested there);
-# qs.bash reaches it through the qs command's hidden `_credentials`.
+# qs.bash reaches every provider through the qs command's hidden
+# `_credentials`.
 ###############################################################################
 
 # A stand-in for the Swift qs that records how qs.bash called it.
@@ -1072,25 +905,27 @@ swift_stub() {
 }
 
 # Regression: in real runs derive_constants declares the qs globals
-# readonly, and bash rejects `VAR=x cmd` env-prefix assignments for
-# readonly names — the dispatch must build the child env via `env`.
-@test "run_all_auth_providers runs the scripts and the Swift providers with readonly constants" {
+# readonly; the dispatch must still pass them along.
+@test "run_all_auth_providers runs the providers with readonly constants" {
     swift_stub
-    # A provider script next to the real ones (which no-op: nothing is
-    # provisioned under this install dir).
-    printf '#!/bin/bash\necho "script $1 $QS_SANDBOX_NAME" >> "$STUB_LOG"\n' > "$REPO_COPY/libexec/qs-auth-aaa"
-    chmod +x "$REPO_COPY/libexec/qs-auth-aaa"
     qs_run 'SANDBOX_NAME=work
             readonly QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
             run_all_auth_providers refresh'
     [ "$status" -eq 0 ]
     [[ "$output" != *"readonly variable"* ]]
-    [ "$(sed -n 1p "$STUB_LOG")" == "script refresh work" ]
-    # The Swift providers run last.
-    [ "$(tail -n 1 "$STUB_LOG")" == "_credentials refresh --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
+    [ "$(cat "$STUB_LOG")" == "_credentials refresh --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
 }
 
-@test "qs.bash run directly says GitHub and 1Password need the qs command" {
+@test "run_all_auth_providers never fails the launch" {
+    make_stub qs-swift 'exit 1'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
+    qs_run 'SANDBOX_NAME=work QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            run_all_auth_providers refresh; echo "went on"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"went on"* ]]
+}
+
+@test "qs.bash run directly says credentials need the qs command" {
     unset QS_SWIFT_BIN
     qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
             QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"

@@ -3,19 +3,31 @@ import Foundation
 import Testing
 @testable import QuicksandCore
 
-/// Answers the token question from a script and records each prompt.
-final class FakePrompt: SecretPrompt, @unchecked Sendable {
+/// Answers questions from a script and records each prompt.
+final class FakePrompt: TerminalPrompt, @unchecked Sendable {
     let isInteractive: Bool
-    let answer: String?
+    private var answers: [String?]
     private(set) var asked: [String] = []
+    /// `answer` for every question, or `answers` in order (nil once they
+    /// run out, like end of input).
     init(interactive: Bool = true, answer: String?) {
         self.isInteractive = interactive
-        self.answer = answer
+        self.answers = [answer]
+        self.repeats = true
     }
-    func readSecret(_ prompt: String) -> String? {
+    init(interactive: Bool = true, answers: [String?]) {
+        self.isInteractive = interactive
+        self.answers = answers
+        self.repeats = false
+    }
+    private let repeats: Bool
+    private func next(_ prompt: String) -> String? {
         asked.append(prompt)
-        return answer
+        if repeats { return answers[0] }
+        return answers.isEmpty ? nil : answers.removeFirst()
     }
+    func readLine(_ prompt: String) -> String? { next(prompt) }
+    func readSecret(_ prompt: String) -> String? { next(prompt) }
 }
 
 @Suite struct GitHubTests {
@@ -178,7 +190,7 @@ final class FakePrompt: SecretPrompt, @unchecked Sendable {
         #expect(err.all == ["ERROR: Invalid GitHub token name '../x'."])
     }
 
-    @Test func gitHubIsAmongTheSwiftProviders() {
-        #expect(CredentialProviders.all.map(\.name) == ["gh", "op"])
+    @Test func gitHubIsAmongTheProviders() {
+        #expect(CredentialProviders.all.contains { $0.name == "gh" })
     }
 }

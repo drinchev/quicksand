@@ -6,7 +6,7 @@ import Foundation
 public enum LegacyCLI {
     public static let scriptName = "qs.bash"
     /// Where `bundle.sh` puts `qs.bash` and the directories it reads
-    /// (profile.d/, logout.d/, config/, libexec/), relative to Contents/.
+    /// (profile.d/, logout.d/, config/), relative to Contents/.
     public static let bundledDir = "Resources/quicksand"
     /// The interpreter `qs.bash` is written for (its shebang).
     public static let bash = "/bin/bash"

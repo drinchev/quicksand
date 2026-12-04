@@ -170,6 +170,10 @@ OP_WRITE=false
 DOCKER_ACTION="on"
 SSH_AUTH_ARG=""
 
+# OP_WRITE, GH_AUTH_REPO and GCP_TARGET_PROJECTS belong to commands the qs
+# command runs in Swift; they are still parsed so a test can require the
+# same result as QsCLI.parse.
+# shellcheck disable=SC2034
 parse_args() {
     if [[ -n "${QUICKSAND_ARGS:-}" ]]; then
         # Split with shell semantics ((z) tokenizes, (Q) strips quotes) so
@@ -220,6 +224,9 @@ parse_args() {
         sa|ssh-auth) COMMAND=ssh-auth; needs_name=true ;;
         b|build)     COMMAND=build;  needs_name=true ;;
         u|uninstall) COMMAND=uninstall; needs_name=true ;;
+        # Hidden: the qs command's "build if needed" before a command it
+        # runs itself (QsCommands in Swift).
+        _ensure-built) COMMAND=ensure-built; needs_name=true ;;
         *)           abort "Unknown command: $1 (try: qs --help)" ;;
     esac
     readonly COMMAND
@@ -293,7 +300,6 @@ derive_constants() {
     # the app) a LaunchAgent with a socket in _quicksand/ — the next build
     # removes (the *_OLD_* and *_LEGACY_PLIST paths).
     readonly QS_BROKER_SPEC_DIR="$INSTALL_DIR/brokers"
-    readonly QS_APP_SOCKET_DIR="/Users/Shared/quicksand"
     # Docker (see `qs docker`) is opt-in: an empty marker file says it's on.
     # It lives under $INSTALL_DIR, where the sandbox can't create it.
     readonly QS_DOCKER_MARKER="$INSTALL_DIR/docker-$SANDBOX_NAME"
@@ -866,8 +872,8 @@ record_clone() {
 }
 
 # Parse a GitHub repo reference — OWNER/REPO, an https:// URL, or a git@ SSH
-# URL — into PG_OWNER / PG_REPO / PG_NAME. Returns nonzero if unparseable.
-PG_OWNER="" PG_REPO="" PG_NAME=""
+# URL — into PG_OWNER / PG_REPO. Returns nonzero if unparseable.
+PG_OWNER="" PG_REPO=""
 parse_github_repo() {
     local arg="$1"
     arg="${arg%.git}"; arg="${arg%/}"
@@ -877,26 +883,6 @@ parse_github_repo() {
     [[ "$arg" =~ ^([^/]+)/([^/]+)$ ]] || return 1
     PG_OWNER="${BASH_REMATCH[1]}"
     PG_REPO="${BASH_REMATCH[2]}"
-    PG_NAME="${BASH_REMATCH[2]}"
-    return 0
-}
-
-# Auto-detect the repo for `qs gh-auth` when none is given: succeeds only if
-# the clone manifest records exactly one GitHub clone. Sets PG_* on success.
-detect_single_github_clone() {
-    [[ -f "$QS_CLONES_MANIFEST" ]] || return 1
-    local line rest repo_name owner_repo count=0 one_repo="" one_name=""
-    while IFS= read -r line; do
-        [[ "$line" == *$'\t'*$'\t'* ]] || continue
-        repo_name="${line%%$'\t'*}"
-        rest="${line#*$'\t'}"
-        owner_repo="${rest%%$'\t'*}"
-        [[ -n "$owner_repo" ]] || continue
-        count=$((count + 1)); one_repo="$owner_repo"; one_name="$repo_name"
-    done < "$QS_CLONES_MANIFEST"
-    (( count == 1 )) || return 1
-    parse_github_repo "$one_repo" || return 1
-    PG_NAME="$one_name"   # prefer the recorded clone name for the token file
     return 0
 }
 
@@ -1392,88 +1378,6 @@ cmd_clone() {
     info "  qs claude $SANDBOX_NAME $CLONE_LINK"
 }
 
-# Set up (or refresh) the gh token for a repo in an existing sandbox — a
-# thin dispatcher into the Swift GitHub provider (app/Sources/QuicksandCore/
-# GitHubProvider.swift), which owns the token flow. The repo
-# can be given as OWNER/REPO or a GitHub URL, or omitted when the sandbox
-# has exactly one recorded GitHub clone; resolving that stays here (CLI
-# parsing and the clone manifest are qs's domain, the PAT flow is not).
-cmd_gh_auth() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs gh-auth doesn't accept '--' args"
-    if [[ -n "$GH_AUTH_REPO" ]]; then
-        parse_github_repo "$GH_AUTH_REPO" \
-            || abort "Couldn't parse '$GH_AUTH_REPO' — expected OWNER/REPO or a github.com URL"
-    elif ! detect_single_github_clone; then
-        abort "Specify which repo: qs gh-auth $SANDBOX_NAME OWNER/REPO"
-    fi
-    run_credentials provision --provider gh \
-        --owner "$PG_OWNER" --repo "$PG_REPO" --token-name "$PG_NAME" || exit $?
-}
-
-# Provision (or refresh) the GCP service account for a sandbox — a thin
-# dispatcher into the Swift Google Cloud provider (app/Sources/QuicksandCore/
-# GoogleCloudProvider.swift), which owns the whole flow: owner-project
-# prompt, SA + role grants, impersonation, token.
-cmd_gcp_auth() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs gcp-auth doesn't accept '--' args"
-    (( ${#GCP_TARGET_PROJECTS[@]} > 0 )) \
-        || abort "Specify at least one project to grant access on: qs gcp-auth $SANDBOX_NAME PROJECT [PROJECT ...]"
-    local args=(--provider gcp) project
-    for project in "${GCP_TARGET_PROJECTS[@]}"; do args+=(--project "$project"); done
-    run_credentials provision "${args[@]}" || exit $?
-}
-
-# Refresh the sandbox's GCP access token (impersonated tokens expire in ~1h)
-# without redoing the SA/role provisioning — the provider's 'mint' verb.
-cmd_gcp_token() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs gcp-token doesn't accept '--' args"
-    run_credentials mint --provider gcp || exit $?
-}
-
-# Provision per-sandbox app-secret access via 1Password — a thin dispatcher
-# into the Swift 1Password provider (app/Sources/QuicksandCore/
-# OnePasswordProvider.swift), which owns the whole flow: vault, scoped
-# service account, token storage, launch-time staging.
-cmd_op_auth() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs op-auth doesn't accept '--' args"
-    local args=(--provider op)
-    [[ "$OP_WRITE" == "true" ]] && args+=(--write)
-    run_credentials provision "${args[@]}" || exit $?
-}
-
-# Turn Docker on (or refresh it) for a sandbox, letting agents run
-# containers on the host engine without ever seeing the Docker socket (raw
-# socket access could bind-mount any host path — see DockerPolicy.swift for
-# the full security model). 'qs docker NAME off' disables it again; the
-# in-sandbox client then fails cleanly with a pointer back to this command.
-cmd_docker() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs docker doesn't accept '--' args"
-    if [[ "$DOCKER_ACTION" == "off" ]]; then
-        docker_disable
-        info "Docker disabled for '$SANDBOX_NAME'."
-        return 0
-    fi
-
-    local docker_bin
-    docker_bin="$(command -v docker 2>/dev/null || true)"
-    [[ -n "$docker_bin" ]] \
-        || abort "docker CLI not found on host — install OrbStack or Docker Desktop first."
-    docker_enable
-
-    info ""
-    info "Docker enabled for '$SANDBOX_NAME':"
-    info "  Engine:  $docker_bin (runs as $HOST_USER; policy enforced host-side)"
-    info "  Socket:  $QS_APP_SOCKET_DIR/docker.sock (served by Quicksand.app, which must be running)"
-    info "  Client:  qs-docker inside the sandbox — run / build / pull / ps / logs / stop"
-    info "  Policy:  mounts $SHARED_WORKSPACE only; caps dropped; 4g/4cpu limits;"
-    info "           image builds tagged under qs-$SANDBOX_NAME/; disable with: qs docker $SANDBOX_NAME off"
-}
-
 # Enable inbound SSH for a sandbox (`ssh qs-NAME@host`) and authorize a
 # public key for it — the way to use a sandbox as a remote environment.
 # sshd is configured to force every session of the sandbox user through a
@@ -1717,33 +1621,16 @@ main() {
             ensure_built
             info "Sandbox '$SANDBOX_NAME' ready."
             ;;
+        ensure-built)
+            ensure_built
+            ;;
         clone)
             ensure_built
             cmd_clone
             ;;
-        gh-auth)
-            ensure_built
-            cmd_gh_auth
-            ;;
         memory)
             ensure_built
             cmd_memory
-            ;;
-        gcp-auth)
-            ensure_built
-            cmd_gcp_auth
-            ;;
-        gcp-token)
-            ensure_built
-            cmd_gcp_token
-            ;;
-        op-auth)
-            ensure_built
-            cmd_op_auth
-            ;;
-        docker)
-            ensure_built
-            cmd_docker
             ;;
         ssh-auth)
             ensure_built
@@ -1752,6 +1639,9 @@ main() {
         shell|claude)
             ensure_built
             cmd_launch
+            ;;
+        gh-auth|gcp-auth|gcp-token|op-auth|docker)
+            abort "qs $COMMAND runs in the qs command (Quicksand.app), not qs.bash — run: qs $COMMAND $SANDBOX_NAME ..."
             ;;
     esac
 }

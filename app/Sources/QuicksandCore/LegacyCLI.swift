@@ -70,3 +70,44 @@ public enum LegacyCLI {
         return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
     }
 }
+
+// MARK: - Building through qs.bash
+
+extension LegacyCLI {
+    /// The hidden qs.bash command that builds a sandbox if it needs it (what
+    /// every command but `uninstall` does first) and nothing else.
+    public static let ensureBuiltCommand = "_ensure-built"
+
+    /// qs.bash's arguments to build `a.sandbox` as `a` asks: its build
+    /// options, and its verbosity as -v flags (QUICKSAND_ARGS and
+    /// QS_VERBOSE are already folded into `a`, so the child gets neither).
+    public static func ensureBuiltArguments(_ a: QsArguments) -> [String] {
+        var args = [ensureBuiltCommand, a.sandbox]
+        if a.rebuild { args.append("--rebuild") }
+        if a.noBuild { args.append("--no-build") }
+        if !a.useSandbox { args.append("--no-sandbox") }
+        args += Array(repeating: "-v", count: max(0, a.verbose))
+        return args
+    }
+
+    /// Run `qs.bash _ensure-built …` with the terminal, and return its exit
+    /// status (128 + signal when one ended it). Like system(3), this process
+    /// ignores Ctrl-C while bash runs: bash gets it and decides.
+    public static func ensureBuilt(_ a: QsArguments, script: URL, environment: [String: String]) -> Int32 {
+        var env = environment
+        env["QUICKSAND_ARGS"] = nil
+        env["QS_VERBOSE"] = nil
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        for fd: Int32 in [0, 1, 2] { posix_spawn_file_actions_addinherit_np(&actions, fd) }
+
+        let previousINT = signal(SIGINT, SIG_IGN), previousQUIT = signal(SIGQUIT, SIG_IGN)
+        defer { signal(SIGINT, previousINT); signal(SIGQUIT, previousQUIT) }
+        guard let pid = BrokerLauncher.spawn(bash, arguments(script: script, passing: ensureBuiltArguments(a)),
+                                             env: env, actions: &actions)
+        else { return 126 }
+        let status = BrokerLauncher.waitForExit(pid)
+        return status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+    }
+}

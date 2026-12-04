@@ -1,6 +1,7 @@
 // qs — the quicksand command. Swift parses the command line and answers
-// --help, --version and `list` itself; every other command goes to the bash
-// qs (qs.bash): this process replaces itself with `/bin/bash qs.bash ARGS...`
+// --help, --version and `list` itself; `op-auth`, `gcp-auth`, `gcp-token`,
+// `gh-auth` and `docker` run here after qs.bash has built the sandbox
+// (QsCommands); every other command goes to the bash qs (qs.bash): this process replaces itself with `/bin/bash qs.bash ARGS...`
 // — exec, not a child process, so the terminal, sudo prompts, Ctrl-C,
 // interactive sessions and the exit code are exactly the bash script's.
 // Commands move into Swift one at a time; see docs/quicksand-app.md.
@@ -18,7 +19,7 @@ func abort(_ message: String) -> Never { fail("ERROR: \(message)", status: 1) }
 
 /// Hand the command line to qs.bash, unchanged: the raw argv bytes (not
 /// CommandLine.arguments, which repairs invalid UTF-8).
-func runBash() -> Never {
+func bashScript() -> URL {
     guard let script = LegacyCLI.locateScript(environment: ProcessInfo.processInfo.environment,
                                               executable: LegacyCLI.currentExecutable()) else {
         fail("qs: can't find \(LegacyCLI.scriptName) — reinstall Quicksand.app, or set QS_BASH to its path",
@@ -27,6 +28,11 @@ func runBash() -> Never {
     // qs.bash calls back into this command for what has moved to Swift
     // (`qs _credentials …`).
     if let me = LegacyCLI.currentExecutable() { setenv("QS_SWIFT_BIN", me.path, 1) }
+    return script
+}
+
+func runBash() -> Never {
+    let script = bashScript()
     var argv: [UnsafeMutablePointer<CChar>?] = [strdup(LegacyCLI.bash), strdup(script.path)]
     for i in 1..<Int(CommandLine.argc) {
         argv.append(CommandLine.unsafeArgv[i].map { strdup($0) } ?? nil)
@@ -70,6 +76,19 @@ case .run(let args) where args.command == .list:
                              shared: URL(fileURLWithPath: env["QS_LIST_SHARED_DIR"] ?? "/Users/Shared"),
                              installDir: home.appendingPathComponent(".config/quicksand")),
           terminator: "")
+case .run(let args) where QsCommands.handles(args.command):
+    let home = URL(fileURLWithPath: env["HOME"] ?? NSHomeDirectory())
+    let paths = QuicksandPaths.host(home: home)
+    if let problem = QsCommands.problem(args, paths: paths) { abort(problem) }
+    let script = bashScript()
+    let built = LegacyCLI.ensureBuilt(args, script: script, environment: ProcessInfo.processInfo.environment)
+    if built != 0 { exit(built) }
+    exit(QsCommands.run(
+        args, paths: paths, runner: HostCommandRunner(environment: env),
+        dockerClient: script.deletingLastPathComponent().appendingPathComponent("config/qs-docker"),
+        hostUser: env["USER"] ?? NSUserName(),
+        out: { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) },
+        err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }))
 case .run:
     runBash()
 }

@@ -51,6 +51,11 @@ public struct QuicksandPaths: Sendable {
         installDir.appendingPathComponent("docker-\(sandbox)")
     }
 
+    /// One REPO_NAME\tOWNER/REPO\tLOCAL_PATH line per `qs clone`.
+    public func clonesManifest(_ sandbox: String) -> URL {
+        installDir.appendingPathComponent("clones-\(sandbox)")
+    }
+
     public func workspace(_ sandbox: String) -> URL {
         sharedDir.appendingPathComponent("qs-\(sandbox)")
     }

@@ -678,77 +678,15 @@ qs_run() {
 @test "parse_github_repo handles OWNER/REPO, https and git URLs" {
     qs_run 'for r in octo/Hi https://github.com/octo/Hi.git \
                      https://github.com/octo/Hi git@github.com:octo/Hi.git; do
-                parse_github_repo "$r" && echo "$PG_OWNER/$PG_REPO/$PG_NAME"
+                parse_github_repo "$r" && echo "$PG_OWNER/$PG_REPO"
             done'
     [ "$status" -eq 0 ]
-    [[ "$(echo "$output" | sort -u)" == "octo/Hi/Hi" ]]
+    [[ "$(echo "$output" | sort -u)" == "octo/Hi" ]]
 }
 
 @test "parse_github_repo rejects a non-repo string" {
     qs_run 'parse_github_repo "not-a-repo"'
     [ "$status" -ne 0 ]
-}
-
-@test "detect_single_github_clone picks the lone GitHub clone" {
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    printf 'proj\tme/proj\t\n' > "$MANIFEST"
-    qs_run 'QS_CLONES_MANIFEST="$MANIFEST"
-            detect_single_github_clone && echo "$PG_OWNER/$PG_REPO/$PG_NAME"'
-    [ "$status" -eq 0 ]
-    [[ "$output" == "me/proj/proj" ]]
-}
-
-@test "detect_single_github_clone fails when there are several clones" {
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    printf 'a\tme/a\t\nb\tme/b\t\n' > "$MANIFEST"
-    qs_run 'QS_CLONES_MANIFEST="$MANIFEST"; detect_single_github_clone'
-    [ "$status" -ne 0 ]
-}
-
-@test "detect_single_github_clone ignores non-GitHub (no owner) clones" {
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    printf 'local\t\t/some/path\n' > "$MANIFEST"
-    qs_run 'QS_CLONES_MANIFEST="$MANIFEST"; detect_single_github_clone'
-    [ "$status" -ne 0 ]
-}
-
-@test "cmd_gh_auth requires a repo when none can be detected" {
-    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO=""; SANDBOX_NAME=demo
-            QS_CLONES_MANIFEST="$BATS_TEST_TMPDIR/none"
-            cmd_gh_auth'
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"Specify which repo"* ]]
-}
-
-@test "cmd_gh_auth hands the detected repo to the Swift GitHub provider" {
-    swift_stub
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    printf 'proj\tme/proj\t\n' > "$MANIFEST"
-    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO=""; SANDBOX_NAME=demo
-            QS_CLONES_MANIFEST="$MANIFEST"
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gh_auth'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider gh --owner me --repo proj --token-name proj --sandbox demo --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
-}
-
-@test "cmd_gh_auth passes a given OWNER/REPO URL through" {
-    swift_stub
-    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO="https://github.com/octo/Hi.git"; SANDBOX_NAME=demo
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gh_auth'
-    [ "$status" -eq 0 ]
-    [[ "$(cat "$STUB_LOG")" == "_credentials provision --provider gh --owner octo --repo Hi --token-name Hi "* ]]
-}
-
-@test "cmd_gh_auth fails when the Swift provider does" {
-    make_stub qs-swift 'echo "ERROR: Invalid GitHub owner" >&2; exit 1'
-    export QS_SWIFT_BIN="$STUBS/qs-swift"
-    qs_run 'COMMAND_ARGS=(); GH_AUTH_REPO="octo/Hi"; SANDBOX_NAME=demo
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gh_auth'
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"Invalid GitHub owner"* ]]
 }
 
 @test "the Swift qs asks nothing and saves nothing for gh without a terminal" {
@@ -803,41 +741,6 @@ qs_run() {
     [[ "$output" == "gcp-token" ]]
 }
 
-@test "cmd_gcp_auth requires a target project" {
-    qs_run 'COMMAND_ARGS=(); GCP_TARGET_PROJECTS=()
-            SANDBOX_NAME=work; cmd_gcp_auth'
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"Specify at least one project to grant access on"* ]]
-}
-
-@test "cmd_gcp_auth hands every target project to the Swift provider" {
-    swift_stub
-    qs_run 'COMMAND_ARGS=(); GCP_TARGET_PROJECTS=(metadata-dev-4d18 shared-packages-fad1); SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gcp_auth'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider gcp --project metadata-dev-4d18 --project shared-packages-fad1 --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
-}
-
-@test "cmd_gcp_token hands minting to the Swift provider" {
-    swift_stub
-    qs_run 'COMMAND_ARGS=(); SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gcp_token'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$STUB_LOG")" == "_credentials mint --provider gcp --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
-}
-
-@test "cmd_gcp_token fails when the Swift provider does" {
-    make_stub qs-swift 'echo "ERROR: No GCP service account recorded" >&2; exit 1'
-    export QS_SWIFT_BIN="$STUBS/qs-swift"
-    qs_run 'COMMAND_ARGS=(); SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_gcp_token'
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"No GCP service account recorded"* ]]
-}
-
 @test "the Swift qs refreshes a stale GCP token through a real gcloud stub" {
     need_qs_swift
     make_stub gcloud 'echo "gcloud $*" >> "$STUB_LOG"
@@ -885,25 +788,6 @@ swift_stub() {
     export QS_SWIFT_BIN="$STUBS/qs-swift"
 }
 
-@test "cmd_op_auth hands provisioning to the Swift provider, with --write" {
-    swift_stub
-    qs_run 'COMMAND_ARGS=(); OP_WRITE=true; SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_op_auth'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$STUB_LOG")" == "_credentials provision --provider op --write --sandbox work --private-dir $BATS_TEST_TMPDIR/priv --install-dir $BATS_TEST_TMPDIR" ]
-}
-
-@test "cmd_op_auth fails when the Swift provider does" {
-    make_stub qs-swift 'echo "ERROR: not signed in" >&2; exit 1'
-    export QS_SWIFT_BIN="$STUBS/qs-swift"
-    qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_op_auth'
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"not signed in"* ]]
-}
-
 # Regression: in real runs derive_constants declares the qs globals
 # readonly; the dispatch must still pass them along.
 @test "run_all_auth_providers runs the providers with readonly constants" {
@@ -927,11 +811,72 @@ swift_stub() {
 
 @test "qs.bash run directly says credentials need the qs command" {
     unset QS_SWIFT_BIN
-    qs_run 'COMMAND_ARGS=(); OP_WRITE=false; SANDBOX_NAME=work
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
-            cmd_op_auth'
+    qs_run 'SANDBOX_NAME=work QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/priv" INSTALL_DIR="$BATS_TEST_TMPDIR"
+            run_credentials refresh'
     [ "$status" -ne 0 ]
     [[ "$output" == *"handled by the qs command"* ]]
+}
+
+@test "qs.bash run directly points the Swift commands at qs" {
+    for cmd in "op-auth work" "gh-auth work me/x" "gcp-auth work p1" "gcp-token work" "docker work off"; do
+        # shellcheck disable=SC2086
+        run "$QS" $cmd
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"runs in the qs command (Quicksand.app), not qs.bash — run: qs ${cmd%% *} work ..."* ]]
+    done
+}
+
+@test "qs.bash _ensure-built builds and does nothing else" {
+    qs_run 'ensure_built() { echo "ensure_built $SANDBOX_NAME"; }
+            main _ensure-built work'
+    [ "$status" -eq 0 ]
+    [ "$output" == "ensure_built work" ]
+}
+
+# A stand-in qs.bash for the Swift qs: records each call, and exits with
+# FAKE_STATUS (0 by default).
+fake_qs_bash() {
+    export FAKE_QS_BASH="$BATS_TEST_TMPDIR/fake-qs.bash"
+    printf '#!/bin/bash
+echo "qs.bash $*" >> "$STUB_LOG"
+exit "${FAKE_STATUS:-0}"
+' > "$FAKE_QS_BASH"
+}
+
+@test "the Swift qs builds through qs.bash, then turns Docker off itself" {
+    need_qs_swift
+    fake_qs_bash
+    export HOME="$BATS_TEST_TMPDIR/home"
+    mkdir -p "$HOME/.config/quicksand"
+    touch "$HOME/.config/quicksand/docker-work"
+    QS_BASH="$FAKE_QS_BASH" QUICKSAND_ARGS="-v" run "$QS_SWIFT_BUILT" -r docker work off
+    [ "$status" -eq 0 ]
+    [ "$output" == "Docker disabled for 'work'." ]
+    [ "$(cat "$STUB_LOG")" == "qs.bash _ensure-built work --rebuild -v" ]
+    [ ! -e "$HOME/.config/quicksand/docker-work" ]
+}
+
+@test "the Swift qs stops when the build fails" {
+    need_qs_swift
+    fake_qs_bash
+    export HOME="$BATS_TEST_TMPDIR/home"
+    mkdir -p "$HOME/.config/quicksand"
+    touch "$HOME/.config/quicksand/docker-work"
+    FAKE_STATUS=4 QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" docker work off
+    [ "$status" -eq 4 ]
+    [ -e "$HOME/.config/quicksand/docker-work" ]
+}
+
+@test "the Swift qs refuses a bad command line before building" {
+    need_qs_swift
+    fake_qs_bash
+    export HOME="$BATS_TEST_TMPDIR/home"
+    QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" gh-auth work
+    [ "$status" -eq 1 ]
+    [ "$output" == "ERROR: Specify which repo: qs gh-auth work OWNER/REPO" ]
+    QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" op-auth work -- extra
+    [ "$output" == "ERROR: qs op-auth doesn't accept '--' args" ]
+    [ ! -e "$STUB_LOG" ]
 }
 
 @test "the Swift qs stages the 1Password token through a real op stub" {
@@ -1002,32 +947,6 @@ swift_stub() {
     [ ! -e "$WORK/ws/_quicksand/docker-broker.sock" ]
     run grep -q "launchctl bootstrap" "$STUB_LOG"
     [ "$status" -ne 0 ]
-}
-
-@test "qs docker NAME off removes the marker and the client" {
-    make_stub launchctl 'true'
-    export WORK="$BATS_TEST_TMPDIR/work"
-    mkdir -p "$WORK/install" "$WORK/ws/_quicksand/bin"
-    touch "$WORK/install/docker-work" "$WORK/ws/_quicksand/bin/qs-docker"
-    qs_run 'PATH="$STUBS:/usr/bin:/bin"; SANDBOX_NAME=work; COMMAND_ARGS=(); DOCKER_ACTION=off
-            QS_PRIVATE_DIR="$WORK/ws/_quicksand"; INSTALL_DIR="$WORK/install"
-            QS_DOCKER_MARKER="$WORK/install/docker-work"
-            QS_DOCKER_LABEL=com.quicksand.docker-broker.work
-            QS_DOCKER_OLD_SPEC="$WORK/install/brokers/spec.plist"
-            QS_DOCKER_LEGACY_PLIST="$WORK/agent.plist"
-            QS_DOCKER_OLD_BROKER="$WORK/install/docker-broker-work.sh"
-            cmd_docker'
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Docker disabled for '''work'''"* ]]
-    [ ! -e "$WORK/install/docker-work" ]
-    [ ! -e "$WORK/ws/_quicksand/bin/qs-docker" ]
-}
-
-@test "cmd_docker aborts when docker is missing on the host" {
-    qs_run 'PATH="/usr/bin:/bin"; COMMAND_ARGS=(); DOCKER_ACTION=on
-            SANDBOX_NAME=work; cmd_docker'
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"docker CLI not found on host"* ]]
 }
 
 @test "broker installs retire the LaunchAgent a pre-app build loaded" {

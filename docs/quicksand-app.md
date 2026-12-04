@@ -324,9 +324,22 @@ with the Swift provider; older setups fall back to the role manifest
 `qs-NAME@OWNER.iam.gserviceaccount.com`; the workspace's `gcp-sa` is only
 written, for the sandbox to read.
 
-Next: commands move over one by one (`docker`,
-`clone`/`memory`/`ssh-auth`, `uninstall`, `build`, `shell`/`claude`), and
-finally `qs.bash` goes away.
+Step 3 (done): `op-auth`, `gcp-auth`, `gcp-token`, `gh-auth` and `docker`
+run in Swift (`QsCommands`). Building stays in bash for now: the qs command
+first runs `qs.bash _ensure-built NAME` (a hidden command that runs
+`ensure_built` and nothing else) as a child with the terminal, passing the
+build options and verbosity it parsed (QUICKSAND_ARGS and QS_VERBOSE are
+folded in, so the child gets neither); a failed build ends the command with
+its status. Command-line mistakes (`--` arguments, no project, an unknown
+repo) are refused before building. `qs docker` writes the marker and
+stages `config/qs-docker` into the workspace itself, replacing the file by
+rename and refusing a `bin/` the sandbox turned into a link; the build
+still re-stages the client and retires older Docker setups
+(`docker_enable` stays in bash until `build` moves). Run directly, qs.bash
+refuses these commands and points at `qs`.
+
+Next: `clone`/`memory`/`ssh-auth`, `uninstall`, `build` (which ends the
+`_ensure-built` step), `shell`/`claude`, and finally `qs.bash` goes away.
 
 ## Open questions
 

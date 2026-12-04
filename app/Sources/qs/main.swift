@@ -1,7 +1,7 @@
 // qs — the quicksand command. Swift parses the command line and answers
 // --help, --version and `list` itself; `op-auth`, `gcp-auth`, `gcp-token`,
-// `gh-auth`, `docker`, `clone` and `memory` run here after qs.bash has built
-// the sandbox
+// `gh-auth`, `docker`, `clone`, `memory` and `ssh-auth` run here after
+// qs.bash has built the sandbox
 // (QsCommands); every other command goes to the bash qs (qs.bash): this process replaces itself with `/bin/bash qs.bash ARGS...`
 // — exec, not a child process, so the terminal, sudo prompts, Ctrl-C,
 // interactive sessions and the exit code are exactly the bash script's.
@@ -60,6 +60,12 @@ if CommandLine.arguments.count > 1, CommandLine.arguments[1] == CredentialsComma
         err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) })
     exit(status)
 }
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == SSHCommand.name {
+    exit(SSHCommand.run(
+        Array(CommandLine.arguments.dropFirst(2)), runner: HostCommandRunner(environment: env), environment: env,
+        out: { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) },
+        err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }))
+}
 
 switch QsCLI.parse(Array(CommandLine.arguments.dropFirst()),
                    defaults: QsCLI.splitDefaults(env["QUICKSAND_ARGS"] ?? ""),
@@ -86,8 +92,8 @@ case .run(let args) where QsCommands.handles(args.command):
     if built != 0 { exit(built) }
     exit(QsCommands.run(
         args, paths: paths, runner: HostCommandRunner(environment: env),
-        dockerClient: script.deletingLastPathComponent().appendingPathComponent("config/qs-docker"),
-        hostUser: env["USER"] ?? NSUserName(),
+        configDir: script.deletingLastPathComponent().appendingPathComponent("config"),
+        hostUser: env["USER"] ?? NSUserName(), hostHome: home,
         out: { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) },
         err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }))
 case .run:

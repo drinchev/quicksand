@@ -2,11 +2,12 @@ import Darwin
 import Foundation
 
 /// The `qs` commands that run in Swift once the sandbox is built: `op-auth`,
-/// `gcp-auth`, `gcp-token`, `gh-auth`, `docker`, `clone` and `memory`. Building is still
+/// `gcp-auth`, `gcp-token`, `gh-auth`, `docker`, `clone`, `memory` and
+/// `ssh-auth`. Building is still
 /// qs.bash's (`qs.bash _ensure-built NAME`, see `LegacyCLI.ensureBuilt`);
 /// the qs command runs that first, then the command here.
 public enum QsCommands {
-    public static let commands: Set<QsArguments.Command> = [.opAuth, .gcpAuth, .gcpToken, .ghAuth, .docker, .clone, .memory]
+    public static let commands: Set<QsArguments.Command> = [.opAuth, .gcpAuth, .gcpToken, .ghAuth, .docker, .clone, .memory, .sshAuth]
 
     public static func handles(_ command: QsArguments.Command) -> Bool { commands.contains(command) }
 
@@ -45,10 +46,11 @@ public enum QsCommands {
 
     /// Run the command for a built sandbox. Prints like qs.bash (info to
     /// stdout, "ERROR: …" to stderr) and returns the exit status.
-    /// `dockerClient` is config/qs-docker, the client `qs docker` stages.
+    /// `configDir` is the repository's config/: the `qs-docker` client
+    /// `qs docker` stages and the templates `qs ssh-auth` renders.
     public static func run(_ a: QsArguments, paths: QuicksandPaths, runner: CommandRunner,
-                           prompt: TerminalPrompt = HostTerminalPrompt(), dockerClient: URL?,
-                           hostUser: String,
+                           prompt: TerminalPrompt = HostTerminalPrompt(), configDir: URL,
+                           hostUser: String, hostHome: URL,
                            out: @escaping @Sendable (String) -> Void,
                            err: @escaping @Sendable (String) -> Void) -> Int32 {
         if let problem = problem(a, paths: paths) { err("ERROR: \(problem)"); return 1 }
@@ -70,7 +72,12 @@ public enum QsCommands {
             return credentials(["provision", "--provider", "gh", "--owner", repo.owner, "--repo", repo.repo,
                                 "--token-name", repo.name])
         case .docker:
-            return docker(a, paths: paths, runner: runner, client: dockerClient, hostUser: hostUser, out: out, err: err)
+            return docker(a, paths: paths, runner: runner, client: configDir.appendingPathComponent("qs-docker"),
+                          hostUser: hostUser, out: out, err: err)
+        case .sshAuth:
+            let layout = SSHAccess.Layout(sandbox: a.sandbox, configDir: configDir, paths: paths,
+                                          hostUser: hostUser, hostHome: hostHome)
+            return SSHAccess(layout: layout, runner: runner, out: out, err: err).authorize(a.sshAuthArg)
         case .clone, .memory:
             let io = CloneCommand.IO(a: a, paths: paths, runner: runner, prompt: prompt, credentials: credentials,
                                      out: out, err: err)

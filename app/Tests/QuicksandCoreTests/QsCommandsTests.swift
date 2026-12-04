@@ -16,7 +16,8 @@ import Testing
                                    installDir: root.appendingPathComponent("config"),
                                    socketDir: root.appendingPathComponent("sockets"))
             try FileManager.default.createDirectory(at: paths.privateDir("work"), withIntermediateDirectories: true)
-            client = root.appendingPathComponent("qs-docker")
+            client = root.appendingPathComponent("config/qs-docker")
+            try FileManager.default.createDirectory(at: client.deletingLastPathComponent(), withIntermediateDirectories: true)
             try "#!/bin/bash\necho client\n".write(to: client, atomically: true, encoding: .utf8)
         }
         var marker: URL { paths.dockerMarker("work") }
@@ -25,8 +26,9 @@ import Testing
         func run(_ words: [String], runner: FakeRunner = FakeRunner(installed: ["docker"]),
                  prompt: FakePrompt = FakePrompt(interactive: false, answers: [])) -> Int32 {
             guard case .run(let a) = QsCLI.parse(words) else { Issue.record("didn't parse \(words)"); return -1 }
-            return QsCommands.run(a, paths: paths, runner: runner, prompt: prompt, dockerClient: client,
-                                  hostUser: "you", out: { [out] in out.add($0) }, err: { [err] in err.add($0) })
+            return QsCommands.run(a, paths: paths, runner: runner, prompt: prompt,
+                                  configDir: client.deletingLastPathComponent(), hostUser: "you",
+                                  hostHome: root.appendingPathComponent("hosthome"), out: { [out] in out.add($0) }, err: { [err] in err.add($0) })
         }
     }
 
@@ -39,7 +41,7 @@ import Testing
 
     @Test func handlesTheSwiftCommandsOnly() {
         #expect(QsArguments.Command.allCases.filter(QsCommands.handles).map(\.rawValue).sorted()
-                == ["clone", "docker", "gcp-auth", "gcp-token", "gh-auth", "memory", "op-auth"])
+                == ["clone", "docker", "gcp-auth", "gcp-token", "gh-auth", "memory", "op-auth", "ssh-auth"])
     }
 
     @Test func refusesBadCommandLinesBeforeBuilding() throws {

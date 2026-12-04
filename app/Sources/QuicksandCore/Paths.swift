@@ -60,6 +60,26 @@ public struct QuicksandPaths: Sendable {
         sharedDir.appendingPathComponent("qs-\(sandbox)")
     }
 
+    /// One line like the clones manifest's for the `qs memory` repo.
+    public func memoryManifest(_ sandbox: String) -> URL {
+        installDir.appendingPathComponent("memory-\(sandbox)")
+    }
+
+    /// The sandbox user's home (`/Users/qs-NAME`).
+    public func sandboxHome(_ sandbox: String) -> URL {
+        usersDir.appendingPathComponent("qs-\(sandbox)")
+    }
+
+    /// Where `qs clone` puts repositories.
+    public func reposDir(_ sandbox: String) -> URL {
+        workspace(sandbox).appendingPathComponent("repos")
+    }
+
+    /// The `qs memory` repo.
+    public func memoryDir(_ sandbox: String) -> URL {
+        workspace(sandbox).appendingPathComponent("memory")
+    }
+
     /// The workspace's private area (staged tokens, session records).
     public func privateDir(_ sandbox: String) -> URL {
         workspace(sandbox).appendingPathComponent("_quicksand")

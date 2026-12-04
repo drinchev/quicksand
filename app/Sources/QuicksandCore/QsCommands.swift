@@ -2,19 +2,24 @@ import Darwin
 import Foundation
 
 /// The `qs` commands that run in Swift once the sandbox is built: `op-auth`,
-/// `gcp-auth`, `gcp-token`, `gh-auth` and `docker`. Building is still
+/// `gcp-auth`, `gcp-token`, `gh-auth`, `docker`, `clone` and `memory`. Building is still
 /// qs.bash's (`qs.bash _ensure-built NAME`, see `LegacyCLI.ensureBuilt`);
 /// the qs command runs that first, then the command here.
 public enum QsCommands {
-    public static let commands: Set<QsArguments.Command> = [.opAuth, .gcpAuth, .gcpToken, .ghAuth, .docker]
+    public static let commands: Set<QsArguments.Command> = [.opAuth, .gcpAuth, .gcpToken, .ghAuth, .docker, .clone, .memory]
 
     public static func handles(_ command: QsArguments.Command) -> Bool { commands.contains(command) }
 
     /// What's wrong with the command line, checked before anything is built
     /// (qs.bash checked these after building). Nil when it's fine.
     public static func problem(_ a: QsArguments, paths: QuicksandPaths) -> String? {
-        if !a.passthrough.isEmpty { return "qs \(a.command.rawValue) doesn't accept '--' args" }
+        if !a.passthrough.isEmpty {
+            return a.command == .clone ? "qs clone doesn't accept '--' args; clone returns to the host shell"
+                : "qs \(a.command.rawValue) doesn't accept '--' args"
+        }
         switch a.command {
+        case .memory where GitHubRepoRef.parse(a.memoryRepo) == nil:
+            return CloneCommand.memoryParseProblem(a.memoryRepo)
         case .gcpAuth where a.gcpProjects.isEmpty:
             return "Specify at least one project to grant access on: qs gcp-auth \(a.sandbox) PROJECT [PROJECT ...]"
         case .ghAuth:
@@ -66,6 +71,10 @@ public enum QsCommands {
                                 "--token-name", repo.name])
         case .docker:
             return docker(a, paths: paths, runner: runner, client: dockerClient, hostUser: hostUser, out: out, err: err)
+        case .clone, .memory:
+            let io = CloneCommand.IO(a: a, paths: paths, runner: runner, prompt: prompt, credentials: credentials,
+                                     out: out, err: err)
+            return a.command == .clone ? CloneCommand.clone(io) : CloneCommand.memory(io)
         default:
             err("ERROR: qs \(a.command.rawValue) isn't a Swift command yet")
             return 1
@@ -166,7 +175,7 @@ public struct GitHubRepoRef: Equatable, Sendable {
     public var name: String
 
     /// OWNER/REPO, `https://github.com/OWNER/REPO[.git]`,
-    /// `git@github.com:OWNER/REPO.git`, like qs.bash's parse_github_repo.
+    /// `git@github.com:OWNER/REPO.git` (what qs.bash's parse_github_repo took).
     public static func parse(_ text: String) -> GitHubRepoRef? {
         var s = text
         if s.hasSuffix(".git") { s.removeLast(4) }

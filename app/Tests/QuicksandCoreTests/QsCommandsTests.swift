@@ -37,9 +37,9 @@ import Testing
 
     // MARK: - Which commands, and the checks before building
 
-    @Test func handlesTheSmallCommandsOnly() {
+    @Test func handlesTheSwiftCommandsOnly() {
         #expect(QsArguments.Command.allCases.filter(QsCommands.handles).map(\.rawValue).sorted()
-                == ["docker", "gcp-auth", "gcp-token", "gh-auth", "op-auth"])
+                == ["clone", "docker", "gcp-auth", "gcp-token", "gh-auth", "memory", "op-auth"])
     }
 
     @Test func refusesBadCommandLinesBeforeBuilding() throws {

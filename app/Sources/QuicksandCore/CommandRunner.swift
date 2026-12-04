@@ -46,11 +46,20 @@ public protocol CommandRunner: Sendable {
     /// it started is stopped and the result says `timedOut`.
     func run(_ tool: String, _ arguments: [String], environment: [String: String],
              timeout: TimeInterval) -> CommandResult
+    /// Run `tool` on the terminal (stdin, stdout and stderr are this
+    /// process's) until it exits, for steps you watch or answer: `git
+    /// clone`'s progress, sudo. Returns its exit status (128 + signal), 127
+    /// when it couldn't be started.
+    func runAttached(_ tool: String, _ arguments: [String], environment: [String: String]) -> Int32
 }
 
 extension CommandRunner {
     public func run(_ tool: String, _ arguments: [String], timeout: TimeInterval) -> CommandResult {
         run(tool, arguments, environment: [:], timeout: timeout)
+    }
+
+    public func runAttached(_ tool: String, _ arguments: [String]) -> Int32 {
+        runAttached(tool, arguments, environment: [:])
     }
 }
 
@@ -106,6 +115,23 @@ public struct HostCommandRunner: CommandRunner {
         }
         return CommandResult(status: status, stdout: Self.read(out), stderr: Self.read(err),
                              timedOut: outcome == .timedOut)
+    }
+
+    /// Like system(3), this process ignores Ctrl-C while the tool runs: the
+    /// tool gets it and decides, and its status says what happened.
+    public func runAttached(_ tool: String, _ arguments: [String], environment: [String: String]) -> Int32 {
+        guard let executable = find(tool) else { return 127 }
+        let env = self.environment.merging(environment) { _, new in new }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        for fd: Int32 in [0, 1, 2] { posix_spawn_file_actions_addinherit_np(&actions, fd) }
+        let previousINT = signal(SIGINT, SIG_IGN), previousQUIT = signal(SIGQUIT, SIG_IGN)
+        defer { signal(SIGINT, previousINT); signal(SIGQUIT, previousQUIT) }
+        guard let pid = BrokerLauncher.spawn(executable, [executable] + arguments, env: env, actions: &actions)
+        else { return 127 }
+        let status = BrokerLauncher.waitForExit(pid)
+        return status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
     }
 
     static func tempFile() -> Int32? {

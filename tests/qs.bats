@@ -319,20 +319,9 @@ qs_run() {
 
 
 ###############################################################################
-# Clone manifest: record_clone / cleanup_clone_artifacts / delete_deploy_key
+# Clone manifest: cleanup_clone_artifacts / delete_deploy_key (qs clone
+# itself is Swift: CloneCommand, tested there)
 ###############################################################################
-
-@test "record_clone appends and deduplicates" {
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    qs_run 'INSTALL_DIR="$BATS_TEST_TMPDIR"; QS_CLONES_MANIFEST="$MANIFEST"
-            record_clone repo owner/repo /some/path
-            record_clone repo owner/repo /some/path
-            record_clone other "" ""
-            cat "$MANIFEST"'
-    [ "$status" -eq 0 ]
-    [ "${#lines[@]}" -eq 2 ]
-    [ "${lines[0]}" == "$(printf 'repo\towner/repo\t/some/path')" ]
-}
 
 @test "cleanup deletes only the deploy key with the matching title" {
     make_stub gh 'case "$1 $2 $3" in
@@ -486,68 +475,8 @@ qs_run() {
 
 
 ###############################################################################
-# do_clone (git/gh/ssh-keygen/sudo stubbed)
-###############################################################################
-
-@test "do_clone converts HTTPS GitHub URLs to SSH and records the manifest" {
-    make_stub git 'echo "git $*" >> "$STUB_LOG"
-        [[ "$1" == "clone" ]] && mkdir -p "$3"
-        exit 0'
-    make_stub gh 'echo "gh $*" >> "$STUB_LOG"; exit 0'
-    make_stub ssh-keygen 'while [[ $# -gt 0 ]]; do
-            [[ "$1" == "-f" ]] && keyfile="$2"
-            shift
-        done
-        touch "$keyfile" "$keyfile.pub"'
-    make_stub sudo 'echo "sudo $*" >> "$STUB_LOG"; exit 0'
-
-    export MANIFEST="$BATS_TEST_TMPDIR/manifest"
-    qs_run 'PATH="$STUBS:$PATH"
-            CLONE_SOURCE="https://github.com/me/proj"
-            SANDBOX_NAME=demo QUICKSAND_USER=qs-bats-nonexistent
-            QS_REPOS_DIR="$BATS_TEST_TMPDIR/ws/repos"
-            QS_SSH_DIR="$BATS_TEST_TMPDIR/ws/.ssh"
-            INSTALL_DIR="$BATS_TEST_TMPDIR" QS_CLONES_MANIFEST="$MANIFEST"
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/ws/_quicksand"
-            do_clone'
-    [ "$status" -eq 0 ]
-    grep -q "git clone git@github.com:me/proj.git" "$STUB_LOG"
-    grep -q "deploy-key add" "$STUB_LOG"
-    grep -q "$(printf 'proj\tme/proj\t')" "$MANIFEST"
-}
-
-@test "do_clone honors CLONE_DEST_OVERRIDE and CLONE_KEY_NAME" {
-    make_stub git 'echo "git $*" >> "$STUB_LOG"
-        [[ "$1" == "clone" ]] && mkdir -p "$3"
-        exit 0'
-    make_stub gh 'echo "gh $*" >> "$STUB_LOG"; exit 0'
-    make_stub ssh-keygen 'while [[ $# -gt 0 ]]; do
-            [[ "$1" == "-f" ]] && keyfile="$2"
-            shift
-        done
-        touch "$keyfile" "$keyfile.pub"'
-    make_stub sudo 'echo "sudo $*" >> "$STUB_LOG"; exit 0'
-
-    qs_run 'PATH="$STUBS:$PATH"
-            CLONE_SOURCE="https://github.com/me/proj"
-            SANDBOX_NAME=demo QUICKSAND_USER=qs-bats-nonexistent
-            QS_REPOS_DIR="$BATS_TEST_TMPDIR/ws/repos"
-            QS_SSH_DIR="$BATS_TEST_TMPDIR/ws/.ssh"
-            INSTALL_DIR="$BATS_TEST_TMPDIR"
-            QS_CLONES_MANIFEST="$BATS_TEST_TMPDIR/manifest"
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/ws/_quicksand"
-            CLONE_DEST_OVERRIDE="$BATS_TEST_TMPDIR/ws/memory"
-            CLONE_KEY_NAME=memory
-            do_clone'
-    [ "$status" -eq 0 ]
-    grep -q "git clone git@github.com:me/proj.git $BATS_TEST_TMPDIR/ws/memory" "$STUB_LOG"
-    grep -q "qs:demo:memory" "$STUB_LOG"
-    grep -q "ln -sfn $BATS_TEST_TMPDIR/ws/memory /Users/qs-bats-nonexistent/memory" "$STUB_LOG"
-    [[ -f "$BATS_TEST_TMPDIR/ws/.ssh/id_ed25519_memory" ]]
-}
-
-###############################################################################
-# qs memory (git/gh/ssh-keygen/sudo stubbed)
+# qs memory — parsing and uninstall cleanup here; the command is Swift
+# (CloneCommand, tested there)
 ###############################################################################
 
 @test "parse_args resolves memory and requires OWNER/REPO" {
@@ -559,51 +488,6 @@ qs_run() {
     qs_run 'parse_args memory foo'
     [ "$status" -ne 0 ]
     [[ "$output" == *"requires OWNER/REPO"* ]]
-}
-
-@test "cmd_memory clones to the memory dir with its own key, manifest and identity" {
-    make_stub git 'echo "git $*" >> "$STUB_LOG"
-        [[ "$1" == "clone" ]] && mkdir -p "$3"
-        exit 0'
-    make_stub gh 'echo "gh $*" >> "$STUB_LOG"; exit 0'
-    make_stub ssh-keygen 'while [[ $# -gt 0 ]]; do
-            [[ "$1" == "-f" ]] && keyfile="$2"
-            shift
-        done
-        touch "$keyfile" "$keyfile.pub"'
-    make_stub sudo 'echo "sudo $*" >> "$STUB_LOG"; exit 0'
-
-    export MEM_MANIFEST="$BATS_TEST_TMPDIR/memory-manifest"
-    qs_run 'PATH="$STUBS:$PATH"
-            MEMORY_REPO="me/agent-memory"
-            SANDBOX_NAME=demo QUICKSAND_USER=qs-bats-nonexistent
-            QS_MEMORY_DIR="$BATS_TEST_TMPDIR/ws/memory"
-            QS_REPOS_DIR="$BATS_TEST_TMPDIR/ws/repos"
-            QS_SSH_DIR="$BATS_TEST_TMPDIR/ws/.ssh"
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/ws/_quicksand"
-            INSTALL_DIR="$BATS_TEST_TMPDIR"
-            QS_CLONES_MANIFEST="$BATS_TEST_TMPDIR/clones-manifest"
-            QS_MEMORY_MANIFEST="$MEM_MANIFEST"
-            COMMAND_ARGS=()
-            cmd_memory'
-    [ "$status" -eq 0 ]
-    grep -q "git clone git@github.com:me/agent-memory.git $BATS_TEST_TMPDIR/ws/memory" "$STUB_LOG"
-    grep -q "qs:demo:memory" "$STUB_LOG"
-    grep -q "config user.name qs-demo" "$STUB_LOG"
-    grep -q "$(printf 'agent-memory\tme/agent-memory\t')" "$MEM_MANIFEST"
-    [[ ! -f "$BATS_TEST_TMPDIR/clones-manifest" ]]
-    [[ -f "$BATS_TEST_TMPDIR/ws/.ssh/id_ed25519_memory" ]]
-}
-
-@test "cmd_memory refuses when the memory dir already exists" {
-    mkdir -p "$BATS_TEST_TMPDIR/ws/memory"
-    qs_run 'MEMORY_REPO="me/agent-memory"
-            SANDBOX_NAME=demo
-            QS_MEMORY_DIR="$BATS_TEST_TMPDIR/ws/memory"
-            COMMAND_ARGS=()
-            cmd_memory'
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"already exists"* ]]
 }
 
 @test "cleanup_memory_artifacts deletes the deploy key and manifest" {
@@ -624,37 +508,9 @@ qs_run() {
 }
 
 
-@test "do_clone escapes the deploy key path for shell re-parsing" {
-    make_stub git 'echo "git $*" >> "$STUB_LOG"
-        [[ "$1" == "clone" ]] && mkdir -p "$3"
-        exit 0'
-    make_stub gh 'exit 0'
-    make_stub ssh-keygen 'while [[ $# -gt 0 ]]; do
-            [[ "$1" == "-f" ]] && keyfile="$2"
-            shift
-        done
-        touch "$keyfile" "$keyfile.pub"'
-    make_stub sudo 'exit 0'
-
-    qs_run 'PATH="$STUBS:$PATH"
-            CLONE_SOURCE="https://github.com/me/proj"
-            SANDBOX_NAME=demo QUICKSAND_USER=qs-bats-nonexistent
-            QS_REPOS_DIR="$BATS_TEST_TMPDIR/ws dir/repos"
-            QS_SSH_DIR="$BATS_TEST_TMPDIR/ws dir/.ssh"
-            INSTALL_DIR="$BATS_TEST_TMPDIR"
-            QS_CLONES_MANIFEST="$BATS_TEST_TMPDIR/manifest"
-            QS_PRIVATE_DIR="$BATS_TEST_TMPDIR/ws dir/_quicksand"
-            do_clone'
-    [ "$status" -eq 0 ]
-    local esc
-    esc="$(printf '%q' "$BATS_TEST_TMPDIR/ws dir/.ssh/id_ed25519_proj")"
-    grep -qF "ssh -i $esc" "$STUB_LOG"
-}
-
-
 ###############################################################################
-# GitHub — repo-ref parsing here; the token flow is the Swift GitHubProvider
-# (tested there), reached through the qs command's hidden `_credentials`
+# GitHub — the token flow is the Swift GitHubProvider (tested there), reached
+# through the qs command's hidden `_credentials`
 ###############################################################################
 
 @test "parse_args resolves gh-auth and its optional repo arg" {
@@ -673,20 +529,6 @@ qs_run() {
     qs_run 'parse_args gh-auth foo; echo "$COMMAND [$GH_AUTH_REPO]"'
     [ "$status" -eq 0 ]
     [[ "$output" == "gh-auth []" ]]
-}
-
-@test "parse_github_repo handles OWNER/REPO, https and git URLs" {
-    qs_run 'for r in octo/Hi https://github.com/octo/Hi.git \
-                     https://github.com/octo/Hi git@github.com:octo/Hi.git; do
-                parse_github_repo "$r" && echo "$PG_OWNER/$PG_REPO"
-            done'
-    [ "$status" -eq 0 ]
-    [[ "$(echo "$output" | sort -u)" == "octo/Hi" ]]
-}
-
-@test "parse_github_repo rejects a non-repo string" {
-    qs_run 'parse_github_repo "not-a-repo"'
-    [ "$status" -ne 0 ]
 }
 
 @test "the Swift qs asks nothing and saves nothing for gh without a terminal" {
@@ -818,7 +660,8 @@ swift_stub() {
 }
 
 @test "qs.bash run directly points the Swift commands at qs" {
-    for cmd in "op-auth work" "gh-auth work me/x" "gcp-auth work p1" "gcp-token work" "docker work off"; do
+    for cmd in "op-auth work" "gh-auth work me/x" "gcp-auth work p1" "gcp-token work" "docker work off" \
+               "clone work me/x" "memory work me/m"; do
         # shellcheck disable=SC2086
         run "$QS" $cmd
         [ "$status" -eq 1 ]
@@ -876,6 +719,10 @@ exit "${FAKE_STATUS:-0}"
     [ "$output" == "ERROR: Specify which repo: qs gh-auth work OWNER/REPO" ]
     QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" op-auth work -- extra
     [ "$output" == "ERROR: qs op-auth doesn't accept '--' args" ]
+    QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" clone work me/x -- extra
+    [ "$output" == "ERROR: qs clone doesn't accept '--' args; clone returns to the host shell" ]
+    QS_BASH="$FAKE_QS_BASH" run "$QS_SWIFT_BUILT" memory work not-a-repo
+    [ "$output" == "ERROR: Couldn't parse 'not-a-repo' — expected OWNER/REPO or a github.com URL" ]
     [ ! -e "$STUB_LOG" ]
 }
 

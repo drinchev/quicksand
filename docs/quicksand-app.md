@@ -338,8 +338,19 @@ still re-stages the client and retires older Docker setups
 (`docker_enable` stays in bash until `build` moves). Run directly, qs.bash
 refuses these commands and points at `qs`.
 
-Next: `clone`/`memory`/`ssh-auth`, `uninstall`, `build` (which ends the
-`_ensure-built` step), `shell`/`claude`, and finally `qs.bash` goes away.
+Step 4 (done): `clone` and `memory` run in Swift too (`CloneCommand`),
+the same way. Steps you watch or answer (`git clone`'s progress,
+`ssh-keygen`, the `sudo` that links the clone into the sandbox home) run on
+the terminal through `CommandRunner.runAttached`. Because the workspace is
+the sandbox's to write and the clone runs as you, the `repos/` and
+`_quicksand/.ssh/` directories must be real ones, not links the sandbox
+planted, and the deploy key must be a regular file. The key path in
+`core.sshCommand` is single-quoted when it needs quoting (bash used
+`printf %q`). Uninstall's cleanup of clones, deploy keys and the memory
+repo stays in bash until `uninstall` moves.
+
+Next: `ssh-auth`, `uninstall`, `build` (which ends the `_ensure-built`
+step), `shell`/`claude`, and finally `qs.bash` goes away.
 
 ## Open questions
 

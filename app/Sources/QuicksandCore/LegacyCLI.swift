@@ -97,17 +97,8 @@ extension LegacyCLI {
         var env = environment
         env["QUICKSAND_ARGS"] = nil
         env["QS_VERBOSE"] = nil
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        for fd: Int32 in [0, 1, 2] { posix_spawn_file_actions_addinherit_np(&actions, fd) }
-
-        let previousINT = signal(SIGINT, SIG_IGN), previousQUIT = signal(SIGQUIT, SIG_IGN)
-        defer { signal(SIGINT, previousINT); signal(SIGQUIT, previousQUIT) }
-        guard let pid = BrokerLauncher.spawn(bash, arguments(script: script, passing: ensureBuiltArguments(a)),
-                                             env: env, actions: &actions)
-        else { return 126 }
-        let status = BrokerLauncher.waitForExit(pid)
-        return status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+        let status = HostCommandRunner(environment: env)
+            .runAttached(bash, [script.path] + ensureBuiltArguments(a))
+        return status == 127 ? 126 : status
     }
 }

@@ -35,6 +35,12 @@ final class FakeRunner: CommandRunner, @unchecked Sendable {
         lock.withLock { log.append(call) }
         return handler(call)
     }
+
+    /// Attached runs go through the same handler; only the status counts.
+    func runAttached(_ tool: String, _ arguments: [String], environment: [String: String]) -> Int32 {
+        guard installed.contains(tool) else { return 127 }
+        return run(tool, arguments, environment: environment, timeout: 0).status
+    }
 }
 
 func ok(_ out: String = "") -> CommandResult { CommandResult(status: 0, stdout: Data(out.utf8)) }

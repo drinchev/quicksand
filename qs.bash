@@ -170,7 +170,8 @@ OP_WRITE=false
 DOCKER_ACTION="on"
 SSH_AUTH_ARG=""
 
-# OP_WRITE, GH_AUTH_REPO and GCP_TARGET_PROJECTS belong to commands the qs
+# OP_WRITE, GH_AUTH_REPO, GCP_TARGET_PROJECTS, CLONE_SOURCE and MEMORY_REPO
+# belong to commands the qs
 # command runs in Swift; they are still parsed so a test can require the
 # same result as QsCLI.parse.
 # shellcheck disable=SC2034
@@ -291,9 +292,7 @@ derive_constants() {
     readonly QS_CUSTOM_DIR="$INSTALL_DIR/custom"
     readonly QS_CUSTOM_SANDBOX_DIR="$QS_PRIVATE_DIR/custom"
     readonly QS_REPOS_DIR="$SHARED_WORKSPACE/repos"
-    readonly QS_MEMORY_DIR="$SHARED_WORKSPACE/memory"
     readonly QS_MEMORY_MANIFEST="$INSTALL_DIR/memory-$SANDBOX_NAME"
-    readonly QS_SSH_DIR="$QS_PRIVATE_DIR/.ssh"
     # Brokers. Quicksand.app owns the sockets (/Users/Shared/quicksand/) and
     # runs every broker itself. What builds before that set up — a spec per
     # broker under $INSTALL_DIR/brokers/ and a staged bash broker, or (before
@@ -860,162 +859,6 @@ ssh_append_keys() {
     done
 }
 
-# Append a clone record to the manifest (see QS_CLONES_MANIFEST, or
-# CLONE_MANIFEST_OVERRIDE when set — `qs memory` records separately) so
-# uninstall can clean up after it. Idempotent: skips exact duplicates.
-record_clone() {
-    local entry manifest="${CLONE_MANIFEST_OVERRIDE:-$QS_CLONES_MANIFEST}"
-    entry="$(printf '%s\t%s\t%s' "$1" "$2" "$3")"
-    mkdir -p "$INSTALL_DIR"
-    grep -qxF "$entry" "$manifest" 2>/dev/null \
-        || echo "$entry" >> "$manifest"
-}
-
-# Parse a GitHub repo reference — OWNER/REPO, an https:// URL, or a git@ SSH
-# URL — into PG_OWNER / PG_REPO. Returns nonzero if unparseable.
-PG_OWNER="" PG_REPO=""
-parse_github_repo() {
-    local arg="$1"
-    arg="${arg%.git}"; arg="${arg%/}"
-    arg="${arg#git@github.com:}"
-    arg="${arg#https://github.com/}"
-    arg="${arg#http://github.com/}"
-    [[ "$arg" =~ ^([^/]+)/([^/]+)$ ]] || return 1
-    PG_OWNER="${BASH_REMATCH[1]}"
-    PG_REPO="${BASH_REMATCH[2]}"
-    return 0
-}
-
-# Clone a git repo into $QS_REPOS_DIR/<reponame>. For GitHub SSH URLs,
-# generates a per-repo ed25519 deploy key and registers it via `gh` (or
-# prints it for manual upload). For local-path sources, derives the URL
-# from the local repo's origin and adds a `quicksand` remote on the host
-# repo pointing at the sandbox copy. Sets CLONE_DEST as a side effect.
-#
-# Optional per-call overrides (unset = classic behavior):
-#   CLONE_DEST_OVERRIDE     — clone destination instead of
-#                             $QS_REPOS_DIR/<reponame>; the home symlink is
-#                             named after its basename
-#   CLONE_KEY_NAME          — deploy-key file/title suffix instead of <reponame>
-#   CLONE_MANIFEST_OVERRIDE — manifest file instead of $QS_CLONES_MANIFEST
-#   CLONE_SKIP_TOKEN_SETUP  — non-empty: don't offer the gh token flow
-do_clone() {
-    local source="$CLONE_SOURCE"
-    local local_repo="" url
-
-    if [[ -d "$source" ]]; then
-        local_repo="$(cd "$source" && pwd -P)"
-        url="$(git -C "$local_repo" remote get-url origin 2>/dev/null || true)"
-        [[ -n "$url" ]] || abort "Local repo $local_repo has no 'origin' remote — can't clone via network"
-    else
-        url="$source"
-    fi
-
-    # Auto-convert HTTPS GitHub → SSH so deploy-key auth works.
-    if [[ "$url" == https://github.com/* ]]; then
-        local rest="${url#https://github.com/}"
-        rest="${rest%/}"; rest="${rest%.git}"
-        if [[ "$rest" =~ ^([^/]+)/([^/]+)$ ]]; then
-            url="git@github.com:${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.git"
-            debug "Converted to SSH URL: $url"
-        fi
-    fi
-
-    local repo_name
-    repo_name="$(basename "$url" .git)"
-    [[ -n "$repo_name" && "$repo_name" != "/" ]] \
-        || abort "Could not determine repo name from $url"
-
-    local key_name="${CLONE_KEY_NAME:-$repo_name}"
-    CLONE_DEST="${CLONE_DEST_OVERRIDE:-$QS_REPOS_DIR/$repo_name}"
-    CLONE_LINK="/Users/$QUICKSAND_USER/$(basename "$CLONE_DEST")"
-    [[ ! -e "$CLONE_DEST" ]] \
-        || abort "Destination $CLONE_DEST already exists. Run 'qs uninstall $SANDBOX_NAME' to start over, or use a different sandbox name."
-    [[ ! -e "$CLONE_LINK" && ! -L "$CLONE_LINK" ]] \
-        || abort "$CLONE_LINK already exists in the sandbox home — rename it or run 'qs uninstall $SANDBOX_NAME'."
-
-    local ssh_cmd="" owner_repo=""
-    if [[ "$url" =~ ^git@github\.com:([^/]+)/([^/]+)\.git$ ]]; then
-        local owner="${BASH_REMATCH[1]}" gh_repo="${BASH_REMATCH[2]}"
-        owner_repo="$owner/$gh_repo"
-        local key_path="$QS_SSH_DIR/id_ed25519_$key_name"
-        local pub_path="$key_path.pub"
-
-        mkdir -p "$QS_SSH_DIR"
-        chmod 0700 "$QS_SSH_DIR"
-
-        if [[ ! -f "$key_path" ]]; then
-            info "Generating deploy key for $owner_repo..."
-            ssh-keygen -t ed25519 -f "$key_path" -N "" -q \
-                -C "qs-deploy-${key_name}@$(hostname)"
-        fi
-        chmod 0600 "$key_path"
-
-        # %q-escape the key path: the string is re-parsed by a shell both
-        # via GIT_SSH_COMMAND and from core.sshCommand.
-        ssh_cmd="ssh -i $(printf '%q' "$key_path") -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-
-        local uploaded=false
-        if command -v gh &>/dev/null; then
-            info "Registering deploy key with $owner_repo (write access)..."
-            if gh repo deploy-key add "$pub_path" -R "$owner_repo" \
-                    --title "qs:$SANDBOX_NAME:$key_name" --allow-write &>/dev/null; then
-                uploaded=true
-            else
-                warn "gh repo deploy-key add failed — gh may not be authenticated, you may lack admin on the repo, or a key with this title already exists."
-            fi
-        fi
-
-        if [[ "$uploaded" == "false" ]]; then
-            echo
-            echo "Add this public key as a deploy key (with write access) at:"
-            echo "  https://github.com/$owner_repo/settings/keys/new"
-            echo
-            cat "$pub_path"
-            echo
-            if [[ -t 0 ]]; then
-                read -r -p "Press Enter once added, or Ctrl-C to abort... " _
-            fi
-        fi
-
-        # Offer a repo-scoped gh token (API only; transport stays on the key).
-        [[ -n "${CLONE_SKIP_TOKEN_SETUP:-}" ]] \
-            || run_credentials provision --provider gh \
-                --owner "$owner" --repo "$gh_repo" --token-name "$repo_name" \
-            || true
-    else
-        debug "Non-GitHub URL; skipping deploy-key generation"
-    fi
-
-    # Recorded before the clone so a failed clone still leaves a manifest
-    # entry covering the deploy key registered above.
-    record_clone "$repo_name" "$owner_repo" "$local_repo"
-
-    info "Cloning $url → $CLONE_DEST"
-    mkdir -p "$(dirname "$CLONE_DEST")"
-    if [[ -n "$ssh_cmd" ]]; then
-        GIT_SSH_COMMAND="$ssh_cmd" git clone "$url" "$CLONE_DEST"
-        git -C "$CLONE_DEST" config core.sshCommand "$ssh_cmd"
-    else
-        git clone "$url" "$CLONE_DEST"
-    fi
-
-    if [[ -n "$local_repo" ]]; then
-        if git -C "$local_repo" remote | grep -qx quicksand; then
-            git -C "$local_repo" remote set-url quicksand "$CLONE_DEST"
-        else
-            git -C "$local_repo" remote add quicksand "$CLONE_DEST"
-        fi
-        info "Added 'quicksand' remote on $local_repo → $CLONE_DEST"
-    fi
-
-    # Symlink the clone into the sandbox user's home so the in-sandbox
-    # path is short (~/repo). /Users/$QUICKSAND_USER is sandbox-owned
-    # 0750, so we create the link as the sandbox user via the existing
-    # NOPASSWD env entry.
-    sudo --user="$QUICKSAND_USER" /usr/bin/env ln -sfn "$CLONE_DEST" "$CLONE_LINK"
-}
-
 # Build (or repair) the sandbox: user/group, shared workspace, sudoers,
 # rendered sandbox profile, home dir, profile script sync. No-op unless
 # a (re)build was requested or detected by derive_constants.
@@ -1313,71 +1156,6 @@ cmd_uninstall() {
     info "Sandbox '$SANDBOX_NAME' removed."
 }
 
-# Attach a shared memory repo: clone OWNER/REPO to $SHARED_WORKSPACE/memory
-# with a read-write deploy key and a per-sandbox commit identity. Knowledge
-# crosses the sandbox boundary only through PRs the host user merges.
-cmd_memory() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs memory doesn't accept '--' args"
-    parse_github_repo "$MEMORY_REPO" \
-        || abort "Couldn't parse '$MEMORY_REPO' — expected OWNER/REPO or a github.com URL"
-    local owner_repo="$PG_OWNER/$PG_REPO"
-    [[ ! -e "$QS_MEMORY_DIR" ]] \
-        || abort "$QS_MEMORY_DIR already exists — this sandbox already has a memory repo attached."
-
-    # Separate key name and manifest keep clone tooling (gh-auth
-    # auto-detection, uninstall's clone cleanup) unaffected.
-    CLONE_SOURCE="git@github.com:$owner_repo.git"
-    CLONE_DEST_OVERRIDE="$QS_MEMORY_DIR"
-    CLONE_KEY_NAME=memory
-    CLONE_MANIFEST_OVERRIDE="$QS_MEMORY_MANIFEST"
-    CLONE_SKIP_TOKEN_SETUP=true
-    do_clone
-
-    # Repo-local identity: memory commits show their sandbox of origin
-    # while work repos keep the host identity.
-    git -C "$QS_MEMORY_DIR" config user.name "qs-$SANDBOX_NAME"
-    git -C "$QS_MEMORY_DIR" config user.email "qs-$SANDBOX_NAME@$(hostname)"
-
-    # Opening memory PRs needs the sandbox gh token to cover this repo too
-    # (fine-grained PATs can select multiple repositories); git push/pull
-    # works via the deploy key either way.
-    local token_ok=false token_file
-    if command -v gh &>/dev/null; then
-        for token_file in "$QS_PRIVATE_DIR"/gh-token-*; do
-            [[ -f "$token_file" ]] || continue
-            if GH_TOKEN="$(<"$token_file")" gh api "repos/$owner_repo" &>/dev/null; then
-                token_ok=true
-                break
-            fi
-        done
-    fi
-    if [[ "$token_ok" == "true" ]]; then
-        info "Sandbox gh token can access $owner_repo — agents can open memory PRs."
-    else
-        warn "The sandbox's gh token can't see $owner_repo, so agents can't open memory PRs yet. Add $owner_repo to the token's repository access at https://github.com/settings/personal-access-tokens or re-run 'qs gh-auth $SANDBOX_NAME' selecting both repos."
-    fi
-
-    info ""
-    info "Memory repo attached:"
-    info "  Clone:        $QS_MEMORY_DIR"
-    info "  Sandbox path: /Users/$QUICKSAND_USER/memory (symlink)"
-    info "  Commits as:   qs-$SANDBOX_NAME"
-}
-
-cmd_clone() {
-    (( ${#COMMAND_ARGS[@]} == 0 )) \
-        || abort "qs clone doesn't accept '--' args; clone returns to the host shell"
-    do_clone
-    info ""
-    info "Cloned to:    $CLONE_DEST"
-    info "Sandbox path: $CLONE_LINK (symlink)"
-    info ""
-    info "Enter the sandbox with:"
-    info "  qs shell  $SANDBOX_NAME $CLONE_LINK"
-    info "  qs claude $SANDBOX_NAME $CLONE_LINK"
-}
-
 # Enable inbound SSH for a sandbox (`ssh qs-NAME@host`) and authorize a
 # public key for it — the way to use a sandbox as a remote environment.
 # sshd is configured to force every session of the sandbox user through a
@@ -1624,14 +1402,6 @@ main() {
         ensure-built)
             ensure_built
             ;;
-        clone)
-            ensure_built
-            cmd_clone
-            ;;
-        memory)
-            ensure_built
-            cmd_memory
-            ;;
         ssh-auth)
             ensure_built
             cmd_ssh_auth
@@ -1640,7 +1410,7 @@ main() {
             ensure_built
             cmd_launch
             ;;
-        gh-auth|gcp-auth|gcp-token|op-auth|docker)
+        gh-auth|gcp-auth|gcp-token|op-auth|docker|clone|memory)
             abort "qs $COMMAND runs in the qs command (Quicksand.app), not qs.bash — run: qs $COMMAND $SANDBOX_NAME ..."
             ;;
     esac

@@ -1,6 +1,7 @@
 // qs — the quicksand command. Swift parses the command line and answers
 // --help, --version and `list` itself; `op-auth`, `gcp-auth`, `gcp-token`,
-// `gh-auth` and `docker` run here after qs.bash has built the sandbox
+// `gh-auth`, `docker`, `clone` and `memory` run here after qs.bash has built
+// the sandbox
 // (QsCommands); every other command goes to the bash qs (qs.bash): this process replaces itself with `/bin/bash qs.bash ARGS...`
 // — exec, not a child process, so the terminal, sudo prompts, Ctrl-C,
 // interactive sessions and the exit code are exactly the bash script's.

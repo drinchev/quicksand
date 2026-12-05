@@ -349,8 +349,20 @@ planted, and the deploy key must be a regular file. The key path in
 `printf %q`). Uninstall's cleanup of clones, deploy keys and the memory
 repo stays in bash until `uninstall` moves.
 
-Next: `ssh-auth`, `uninstall`, `build` (which ends the `_ensure-built`
-step), `shell`/`claude`, and finally `qs.bash` goes away.
+Step 5 (done): `ssh-auth` runs in Swift (`SSHAccess`): it checks the key,
+renders the session wrapper and the sshd `Match User` drop-in, installs them
+root-owned, has sshd check its whole configuration (`sshd -t`) and the
+settings it would apply to the sandbox user (`sshd -T`), and removes the
+drop-in again if either check fails. One `sudo` runs on the terminal (where
+the password is asked); every root step after it uses `sudo -n`, so a
+step never waits for a password nobody sees. The build's refresh of SSH
+access and uninstall's removal use the same code through the hidden
+`qs _ssh install|remove NAME` (tests run it against a scratch tree with
+override flags). The shared rule that keeps sandboxes without `ssh-auth`
+from logging in stays in bash with the build.
+
+Next: `uninstall`, `build` (which ends the `_ensure-built` step),
+`shell`/`claude`, and finally `qs.bash` goes away.
 
 ## Open questions
 

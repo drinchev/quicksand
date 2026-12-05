@@ -661,7 +661,7 @@ swift_stub() {
 
 @test "qs.bash run directly points the Swift commands at qs" {
     for cmd in "op-auth work" "gh-auth work me/x" "gcp-auth work p1" "gcp-token work" "docker work off" \
-               "clone work me/x" "memory work me/m"; do
+               "clone work me/x" "memory work me/m" "ssh-auth work off"; do
         # shellcheck disable=SC2086
         run "$QS" $cmd
         [ "$status" -eq 1 ]
@@ -1415,24 +1415,30 @@ JSON
 
 
 ###############################################################################
-# qs ssh-auth — CLI plumbing and host-side helpers (sudo runs the command
-# as-is; sshd, dscl, dseditgroup and launchctl are stubs; root-owned paths
-# are redirected under $WORK)
+# qs ssh-auth — the Swift SSHAccess run through the hidden `qs _ssh`, and the
+# shared default rule qs.bash's build installs (sudo runs the command as-is;
+# sshd, dscl, dseditgroup and launchctl are stubs; root-owned paths are
+# redirected under $WORK)
 ###############################################################################
 
-# Globals the SSH helpers read, pointed at a scratch tree.
+# Globals the default-rule helpers read, pointed at a scratch tree.
 SSH_GLOBALS='PATH="$STUBS:$PATH"; SANDBOX_NAME=work; QUICKSAND_USER=qs-work
-    HOST_USER=me; COMMAND_ARGS=(); HOME="$WORK/hosthome"
-    SHARED_WORKSPACE="$WORK/ws"; SANDBOX_PROFILE="$WORK/var/sandbox-qs-work.sb"
-    QS_SSHD_DIR="$WORK/var/ssh-qs-work"
-    QS_SSHD_AUTHORIZED_KEYS="$QS_SSHD_DIR/authorized_keys"
-    QS_SSHD_SESSION="$QS_SSHD_DIR/session"; QS_SSHD_ZDOTDIR="$QS_SSHD_DIR/zdotdir"
+    SANDBOX_PROFILE="$WORK/var/sandbox-qs-work.sb"
     QS_SSHD_BIN="$STUBS/sshd"; QS_SSHD_CONFIG="$WORK/etc/sshd_config"
     QS_SSHD_DROPIN="$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf"
     QS_SSHD_DEFAULT_DROPIN="$WORK/etc/sshd_config.d/020-quicksand-default.conf"'
 
 ssh_run() {
     qs_run "$SSH_GLOBALS; $1"
+}
+
+# ssh_swift VERB [KEY] — `qs _ssh VERB` for sandbox 'work' against the tree.
+ssh_swift() {
+    need_qs_swift
+    PATH="$STUBS:$PATH" run "$QS_SWIFT_BUILT" _ssh "$@" --sandbox work \
+        --config-dir "$REPO_COPY/config" --sshd-config "$WORK/etc/sshd_config" \
+        --dropin-dir "$WORK/etc/sshd_config.d" --state-dir "$WORK/var" --sshd "$STUBS/sshd" \
+        --workspace "$WORK/ws" --sandbox-home "$WORK/home" --host-user me --host-home "$WORK/hosthome"
 }
 
 # A host whose sshd accepts the drop-ins and reports them as effective:
@@ -1507,9 +1513,9 @@ EOF
     [ "$middle" != "$output" ]
 }
 
-@test "ssh_access_install installs the wrapper, key file and verified sshd drop-in" {
+@test "ssh install puts in the wrapper, key file and verified sshd drop-in" {
     ssh_fixture
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -eq 0 ]
     dropin="$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf"
     grep -qx "Match User qs-work" "$dropin"
@@ -1526,59 +1532,63 @@ EOF
     ! grep -qE '@[A-Z_]+@' "$dropin" "$WORK/var/ssh-qs-work/session"
     grep -q 'readonly QS_USER="qs-work"' "$WORK/var/ssh-qs-work/session"
     grep -q "readonly QS_PROFILE=\"$WORK/var/sandbox-qs-work.sb\"" "$WORK/var/ssh-qs-work/session"
+    grep -q "readonly QS_WORKSPACE=\"$WORK/ws\"" "$WORK/var/ssh-qs-work/session"
+    grep -q 'readonly QS_HOST="me"' "$WORK/var/ssh-qs-work/session"
     grep -q "sshd -t -f $WORK/etc/sshd_config" "$STUB_LOG"
     grep -q "sshd -T -f $WORK/etc/sshd_config -C user=qs-work," "$STUB_LOG"
     ! grep -q dseditgroup "$STUB_LOG"
 }
 
-@test "ssh_access_install keeps authorized keys across a refresh" {
+@test "ssh install keeps authorized keys across a refresh" {
     ssh_fixture
-    ssh_run 'ssh_access_install; ssh_read_keys "$WORK/k1.pub"; ssh_append_keys; ssh_access_install'
+    ssh_swift authorize "$WORK/k1.pub"
+    [ "$status" -eq 0 ]
+    ssh_swift install
     [ "$status" -eq 0 ]
     grep -qF "$(cat "$WORK/k1.pub")" "$WORK/var/ssh-qs-work/authorized_keys"
 }
 
-@test "ssh_access_install removes the drop-in again when sshd rejects the config" {
+@test "ssh install removes the drop-in again when sshd rejects the config" {
     ssh_fixture
     touch "$WORK/sshd-t-fails"
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -ne 0 ]
-    [[ "$output" == *"sshd rejected its configuration"*"bad config"* ]]
+    [[ "$output" == *"sshd rejected its configuration"*"bad config"*"SSH access to 'work' is off."* ]]
     [ ! -e "$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf" ]
 }
 
-@test "ssh_access_install removes the drop-in when its settings would be shadowed" {
+@test "ssh install removes the drop-in when its settings would be shadowed" {
     ssh_fixture
     sed -i '' -e 's|^forcecommand .*|forcecommand none|' "$WORK/effective"
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -ne 0 ]
     [[ "$output" == *"would not apply 'forcecommand $WORK/var/ssh-qs-work/session'"* ]]
     [ ! -e "$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf" ]
 }
 
-@test "ssh_access_install refuses a host that lets users set their own environment" {
+@test "ssh install refuses a host that lets users set their own environment" {
     ssh_fixture
     sed -i '' -e 's|^permituserenvironment no|permituserenvironment yes|' "$WORK/effective"
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -ne 0 ]
     [[ "$output" == *"would not apply 'permituserenvironment no'"* ]]
     [ ! -e "$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf" ]
 }
 
-@test "ssh_access_install changes nothing when sshd_config has no drop-in Include" {
+@test "ssh install changes nothing when sshd_config has no drop-in Include" {
     ssh_fixture
     echo "Port 22" > "$WORK/etc/sshd_config"
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -ne 0 ]
     [[ "$output" == *"doesn't include $WORK/etc/sshd_config.d/"* ]]
     [ ! -e "$WORK/var/ssh-qs-work" ]
     [ -z "$(ls -A "$WORK/etc/sshd_config.d")" ]
 }
 
-@test "ssh_access_install joins the Remote Login access group when one exists" {
+@test "ssh install joins the Remote Login access group when one exists" {
     ssh_fixture
     touch "$WORK/access-group"
-    ssh_run 'ssh_access_install'
+    ssh_swift install
     [ "$status" -eq 0 ]
     grep -qx "dseditgroup -o edit -a qs-work -t user com.apple.access_ssh" "$STUB_LOG"
 }
@@ -1659,48 +1669,47 @@ EOF
 @test "ssh keys are appended once, compared by key rather than comment" {
     ssh_fixture
     awk '{print $1, $2, "renamed@elsewhere"}' "$WORK/k1.pub" > "$WORK/k1-renamed.pub"
-    ssh_run 'ssh_access_install
-             ssh_read_keys "$WORK/k1.pub"; ssh_append_keys
-             ssh_read_keys "$WORK/k1-renamed.pub"; ssh_append_keys
-             ssh_read_keys "$(cat "$WORK/k2.pub")"; ssh_append_keys
-             ssh_key_count'
-    [ "$status" -eq 0 ]
+    ssh_swift authorize "$WORK/k1.pub"
     [[ "$output" == *"Authorized: 256 SHA256:"*"first@test"* ]]
+    ssh_swift authorize "$WORK/k1-renamed.pub"
     [[ "$output" == *"Already authorized:"* ]]
-    [ "${lines[${#lines[@]}-1]}" == "2" ]
+    ssh_swift authorize "$(cat "$WORK/k2.pub")"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 authorized"* ]]
     [ "$(wc -l < "$WORK/var/ssh-qs-work/authorized_keys" | tr -d ' ')" == "2" ]
     grep -qF "second@test" "$WORK/var/ssh-qs-work/authorized_keys"
 }
 
-@test "ssh_read_keys refuses a private key without echoing it" {
+@test "ssh-auth refuses a private key without echoing it" {
     ssh_fixture
-    ssh_run 'ssh_read_keys "$WORK/k1"'
+    ssh_swift authorize "$WORK/k1"
     [ "$status" -ne 0 ]
     [[ "$output" == *"is not an OpenSSH public key file"* ]]
     [[ "$output" != *"BEGIN OPENSSH PRIVATE KEY"* ]]
+    [ ! -e "$WORK/var/ssh-qs-work" ]
 }
 
-@test "ssh_read_keys refuses key lines that carry authorized_keys options" {
+@test "ssh-auth refuses key lines that carry authorized_keys options" {
     ssh_fixture
     printf 'command="/bin/sh" %s\n' "$(cat "$WORK/k1.pub")" > "$WORK/opts.pub"
-    ssh_run 'ssh_read_keys "$WORK/opts.pub"'
+    ssh_swift authorize "$WORK/opts.pub"
     [ "$status" -ne 0 ]
     [[ "$output" == *"is not an OpenSSH public key file"* ]]
 }
 
-@test "ssh_read_keys refuses an argument that is neither a file nor a key" {
+@test "ssh-auth refuses an argument that is neither a file nor a key" {
     ssh_fixture
-    ssh_run 'ssh_read_keys "$WORK/nope.pub"'
+    ssh_swift authorize "$WORK/nope.pub"
     [ "$status" -ne 0 ]
     [[ "$output" == *"Expected a public key file or a quoted public key line"* ]]
-    ssh_run 'ssh_read_keys "ssh-ed25519 not_base64!"'
+    ssh_swift authorize "ssh-ed25519 not_base64!"
     [ "$status" -ne 0 ]
 }
 
-@test "cmd_ssh_auth authorizes the host user's own key by default" {
+@test "ssh-auth authorizes the host user's own key by default" {
     ssh_fixture
     cp "$WORK/k1.pub" "$WORK/hosthome/.ssh/id_ed25519.pub"
-    ssh_run 'SSH_AUTH_ARG=""; cmd_ssh_auth'
+    ssh_swift authorize
     [ "$status" -eq 0 ]
     [[ "$output" == *"SSH access enabled for 'work'"* ]]
     [[ "$output" == *"ssh qs-work@testmac.local"* ]]
@@ -1709,43 +1718,68 @@ EOF
     grep -qF "$(cat "$WORK/k1.pub")" "$WORK/var/ssh-qs-work/authorized_keys"
 }
 
-@test "cmd_ssh_auth with no argument only refreshes once keys exist" {
+@test "ssh-auth with no argument only refreshes once keys exist" {
     ssh_fixture
     cp "$WORK/k1.pub" "$WORK/hosthome/.ssh/id_ed25519.pub"
-    ssh_run 'SSH_AUTH_ARG="$WORK/k2.pub"; cmd_ssh_auth; SSH_AUTH_ARG=""; cmd_ssh_auth'
+    ssh_swift authorize "$WORK/k2.pub"
+    ssh_swift authorize
     [ "$status" -eq 0 ]
     [ "$(wc -l < "$WORK/var/ssh-qs-work/authorized_keys" | tr -d ' ')" == "1" ]
     grep -qF "second@test" "$WORK/var/ssh-qs-work/authorized_keys"
 }
 
-@test "cmd_ssh_auth installs nothing when there is no key to authorize" {
+@test "ssh-auth installs nothing when there is no key to authorize" {
     ssh_fixture
-    ssh_run 'SSH_AUTH_ARG=""; cmd_ssh_auth'
+    ssh_swift authorize
     [ "$status" -ne 0 ]
     [[ "$output" == *"No public key to authorize"* ]]
     [ ! -e "$WORK/var/ssh-qs-work" ]
-    ssh_run 'SSH_AUTH_ARG="$WORK/k1"; cmd_ssh_auth'
+    ssh_swift authorize "$WORK/k1"
     [ "$status" -ne 0 ]
     [ ! -e "$WORK/var/ssh-qs-work" ]
     [ -z "$(ls -A "$WORK/etc/sshd_config.d")" ]
 }
 
-@test "cmd_ssh_auth warns when Remote Login is off" {
+@test "ssh-auth warns when Remote Login is off" {
     ssh_fixture
     make_stub launchctl 'exit 113'
-    ssh_run 'SSH_AUTH_ARG="$WORK/k1.pub"; cmd_ssh_auth'
+    ssh_swift authorize "$WORK/k1.pub"
     [ "$status" -eq 0 ]
     [[ "$output" == *"WARNING: Remote Login is off"* ]]
 }
 
-@test "cmd_ssh_auth off revokes the keys and removes the sshd configuration" {
+@test "ssh-auth off revokes the keys and removes the sshd configuration" {
     ssh_fixture
-    ssh_run 'SSH_AUTH_ARG="$WORK/k1.pub"; cmd_ssh_auth; SSH_AUTH_ARG=off; cmd_ssh_auth'
+    ssh_swift authorize "$WORK/k1.pub"
+    [ "$status" -eq 0 ]
+    ssh_swift authorize off
     [ "$status" -eq 0 ]
     [[ "$output" == *"SSH access disabled for 'work'"* ]]
     [ ! -e "$WORK/etc/sshd_config.d/010-quicksand-qs-work.conf" ]
     [ ! -e "$WORK/var/ssh-qs-work" ]
     grep -qx "dseditgroup -o edit -d qs-work -t user com.apple.access_ssh" "$STUB_LOG"
+}
+
+@test "ssh remove (uninstall) is fine for a sandbox that never had SSH" {
+    ssh_fixture
+    ssh_swift remove
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "qs.bash builds and uninstalls SSH access through the qs command" {
+    make_stub qs-swift 'echo "qs-swift $*" >> "$STUB_LOG"'
+    export QS_SWIFT_BIN="$STUBS/qs-swift"
+    qs_run 'SANDBOX_NAME=work; run_ssh install; run_ssh remove'
+    [ "$status" -eq 0 ]
+    local config
+    config="$(cd -P "$REPO_COPY/config" && pwd -P)"
+    [ "$(sed -n 1p "$STUB_LOG")" == "qs-swift _ssh install --sandbox work --config-dir $config" ]
+    [ "$(sed -n 2p "$STUB_LOG")" == "qs-swift _ssh remove --sandbox work --config-dir $config" ]
+    unset QS_SWIFT_BIN
+    qs_run 'SANDBOX_NAME=work; run_ssh install; echo "went on"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"SSH access is handled by the qs command"*"went on"* ]]
 }
 
 
